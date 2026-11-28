@@ -59,8 +59,31 @@ function historyFor(conversationId, limit = 16) {
   return turns;
 }
 
+const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+const GEMINI_MODEL_ALIASES = {
+  'gemini-1.5-flash': 'gemini-3.8-flash',
+  'gemini-1.5-flash-latest': 'gemini-3.8-flash',
+  'gemini-1.5-flash-8b': 'gemini-3.5-flash-lite',
+  'gemini-1.5-pro': 'gemini-4-neon',
+  'gemini-1.5-pro-latest': 'gemini-4-neon',
+  'gemini-2.0-flash': 'gemini-3.8-flash',
+  'gemini-2.0-flash-lite': 'gemini-3.5-flash-lite',
+  'gemini-2.5-flash': 'gemini-3.8-flash',
+  'gemini-2.5-pro': 'gemini-3.8-flash',
+  'gemini-3.5-flash': 'gemini-3.6-flash',
+  'gemini-3.7-flash': 'gemini-3.8-flash',
+  'gemini-3-pro-preview': 'gemini-3.1-pro-preview',
+};
+
+export function resolveGeminiModel(model) {
+  if (!model || typeof model !== 'string') return DEFAULT_GEMINI_MODEL;
+  const trimmed = model.trim();
+  if (!trimmed.startsWith('gemini') && !trimmed.startsWith('gemma')) return DEFAULT_GEMINI_MODEL;
+  return GEMINI_MODEL_ALIASES[trimmed] || trimmed;
+}
+
 async function generateGeminiReply(s, general, messages) {
-  const model = s.model && s.model.startsWith('gemini') ? s.model : 'gemini-2.5-flash';
+  const model = resolveGeminiModel(s.model);
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(s.apiKey)}`;
 
   const systemText = buildSystem(s, general.businessName);
@@ -69,15 +92,20 @@ async function generateGeminiReply(s, general, messages) {
     parts: [{ text: m.content || '' }],
   }));
 
+  const generationConfig = {
+    maxOutputTokens: 4096,
+  };
+  if (model.startsWith('gemini-3') || model.startsWith('gemini-4')) {
+    const level = ['low', 'medium', 'high'].includes(s.effort) ? s.effort : 'low';
+    generationConfig.thinkingConfig = { thinkingLevel: level };
+  }
+
   const payload = {
     system_instruction: {
       parts: [{ text: systemText }],
     },
     contents,
-    generationConfig: {
-      temperature: 0.7,
-      maxOutputTokens: 2048,
-    },
+    generationConfig,
   };
 
   try {
@@ -96,14 +124,20 @@ async function generateGeminiReply(s, general, messages) {
 
     const candidate = data.candidates?.[0];
     if (candidate?.finishReason === 'SAFETY') return null;
-    const text = candidate?.content?.parts?.map((p) => p.text).join('').trim();
+    const text = candidate?.content?.parts
+      ?.filter((p) => !p.thought && p.text)
+      .map((p) => p.text)
+      .join('')
+      .trim();
     return text || null;
   } catch (e) {
     let reason = e?.message || 'Gemini request failed';
     if (reason.includes('API_KEY_INVALID') || reason.includes('API key not valid')) {
       reason = 'Google Gemini API key is invalid. Get a free key at aistudio.google.com.';
     } else if (reason.includes('RESOURCE_EXHAUSTED')) {
-      reason = 'Gemini free rate limit reached — please try again in a few moments.';
+      reason = 'Gemini rate limit reached — please try again in a few moments.';
+    } else if (reason.includes('is not found') || reason.includes('NOT_FOUND') || reason.includes('not supported for generateContent')) {
+      reason = `Gemini model "${model}" is unavailable or deprecated. Switch to Gemini 3.8 Flash or Gemini 4 Hydrogen in Automations & AI.`;
     }
     throw Object.assign(new Error(reason), { status: 502 });
   }

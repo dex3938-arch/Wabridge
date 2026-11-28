@@ -157,13 +157,13 @@ function sentTodayFor(sessionId) {
 export async function sendMessage({ sessionId, chatId, phone, text, media, author = 'agent', quotedMessageId, name, conv: existingConv }) {
   if (!sessionId) throw Object.assign(new Error('Choose a WhatsApp number to send from.'), { status: 400 });
   const target = cleanChatId(chatId || toChatId(phone));
-  const channel = sessionId === META_SESSION ? 'meta' : 'openwa';
+  const channel = sessionId === META_SESSION ? 'meta' : 'whatsapp';
   const conv = existingConv || upsertConversation({ channel, sessionId, chatId: target, name });
   if (!conv || !conv.id) {
     throw Object.assign(new Error('Conversation not found.'), { status: 404 });
   }
 
-  if (channel === 'openwa') {
+  if (channel !== 'meta') {
     const number = get('SELECT daily_limit FROM numbers WHERE session_id = ?', sessionId);
     if (number?.daily_limit && sentTodayFor(sessionId) >= number.daily_limit) {
       throw Object.assign(new Error(`Daily limit of ${number.daily_limit} messages reached for this number.`), {

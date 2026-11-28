@@ -42,7 +42,7 @@ r.get('/', async (req, res) => {
   const counts = todayCounts();
   const list = sessions.map((s) => ({
     id: s.id,
-    channel: 'openwa',
+    channel: s.channel || 'whatsapp',
     name: s.name,
     status: s.status,
     phone: s.phone,

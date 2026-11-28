@@ -61,7 +61,7 @@ ok('engine reachable from WaBridge', engineInfo.data?.online === true, engineInf
 
 const numbers = await call('GET', '/api/numbers');
 ok('numbers endpoint', numbers.status === 200);
-const sessionId = numbers.data?.numbers?.find((n) => n.channel === 'openwa')?.id || 'smoke-session';
+const sessionId = numbers.data?.numbers?.find((n) => n.channel !== 'meta')?.id || 'smoke-session';
 
 // Welcome rule so we can watch the automation engine react.
 const rules = await call('GET', '/api/automations');

@@ -21,23 +21,39 @@ function EngineTab() {
   const { data, loading, reload } = useLoad(() => api.get('/api/engine'), []);
   const [busy, setBusy] = useState(false);
   if (loading && !data) return <div className="flex justify-center py-12"><Spinner /></div>;
+  const isEmbedded = data.health?.engine === 'baileys' || data.engineType === 'baileys';
   return (
-    <Section title="WhatsApp engine (OpenWA)" description="WaBridge talks to the OpenWA engine for everything WhatsApp. Change these in the .env file." icon={Server}>
+    <Section
+      title="WhatsApp engine"
+      description={
+        isEmbedded
+          ? 'WaBridge runs an embedded WhatsApp Web engine directly inside the server — no separate container needed.'
+          : 'WaBridge talks to an external WhatsApp engine configured in your .env file.'
+      }
+      icon={Server}
+    >
       <div className="flex items-center gap-3">
         {data.online ? <CheckCircle2 className="size-6 text-emerald-500" /> : <XCircle className="size-6 text-rose-500" />}
         <div>
           <p className="font-bold">{data.online ? 'Engine is online' : 'Engine is offline'}</p>
-          <p className="text-xs text-slate-500">Checked {dateTime(data.checkedAt)}{data.health?.version ? ` · OpenWA ${data.health.version}` : ''}</p>
+          <p className="text-xs text-slate-500">
+            Checked {dateTime(data.checkedAt)}
+            {data.health?.version ? ` · ${isEmbedded ? 'Embedded' : 'Engine'} ${data.health.version}` : ''}
+          </p>
         </div>
         <Button size="sm" variant="secondary" icon={RefreshCw} className="ml-auto" loading={busy} onClick={async () => { setBusy(true); await api.post('/api/engine/refresh').catch(() => {}); await reload(); setBusy(false); }}>Re-check</Button>
       </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Engine URL (OPENWA_URL)"><Input readOnly value={data.url} className="font-mono text-xs" /></Field>
-        <Field label="Engine API key (OPENWA_API_KEY)"><Input readOnly value={data.keySet ? 'Set ✓' : 'Missing ✗'} /></Field>
-      </div>
-      <Field label="Engine → WaBridge event URL (WABRIDGE_PUBLIC_URL + /hooks/openwa)" hint="Registered automatically on every number. Must be reachable from the engine.">
-        <div className="flex gap-2"><Input readOnly value={data.webhookUrl} className="font-mono text-xs" /><CopyButton value={data.webhookUrl} /></div>
-      </Field>
+      {!isEmbedded && (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Engine URL"><Input readOnly value={data.url} className="font-mono text-xs" /></Field>
+            <Field label="Engine API key"><Input readOnly value={data.keySet ? 'Set ✓' : 'Missing ✗'} /></Field>
+          </div>
+          <Field label="Engine → WaBridge event URL" hint="Registered automatically on every number. Must be reachable from the engine.">
+            <div className="flex gap-2"><Input readOnly value={data.webhookUrl} className="font-mono text-xs" /><CopyButton value={data.webhookUrl} /></div>
+          </Field>
+        </>
+      )}
       {data.engineType && <p className="text-sm">Active engine: <Badge tone="brand">{typeof data.engineType === 'string' ? data.engineType : JSON.stringify(data.engineType)}</Badge></p>}
       {!data.online && <Callout tone="red" title="Engine not reachable">{data.health?.error}</Callout>}
     </Section>

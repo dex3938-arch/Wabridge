@@ -7,7 +7,7 @@ import { Button, Field, Input, Logo } from '../components/ui.jsx';
 const FEATURES = [
   { icon: MessagesSquare, title: 'Team inbox', text: 'Every WhatsApp number in one shared, real-time inbox.' },
   { icon: Megaphone, title: 'Safe campaigns', text: 'Random gaps, daily caps, quiet hours and opt-out handling built in.' },
-  { icon: Bot, title: 'Automations + AI', text: 'Keyword rules, welcome & away messages, and Claude-powered replies.' },
+  { icon: Bot, title: 'Automations + AI', text: 'Keyword rules, welcome & away messages, and AI-powered replies.' },
   { icon: ShieldCheck, title: 'Self-hosted', text: 'Runs on your own laptop or server. Your data never leaves it.' },
 ];
 

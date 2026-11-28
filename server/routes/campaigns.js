@@ -14,7 +14,7 @@ function fieldsFrom(body) {
   const safety = getSettings('safety');
   const f = {};
   if (body.name !== undefined) f.name = String(body.name).trim();
-  if (body.channel !== undefined) f.channel = body.channel === 'meta' ? 'meta' : 'openwa';
+  if (body.channel !== undefined) f.channel = body.channel === 'meta' ? 'meta' : 'whatsapp';
   if (body.sessionId !== undefined) f.session_id = body.sessionId;
   if (body.body !== undefined) f.body = body.body;
   if (body.audience !== undefined) f.audience = JSON.stringify(body.audience || {});
@@ -67,7 +67,7 @@ r.post('/', (req, res) => {
        quiet_start, quiet_end, stop_after_failures, require_opt_in, created_by)
      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     f.name,
-    f.channel || 'openwa',
+    f.channel || 'whatsapp',
     f.session_id || null,
     f.body || '',
     f.media || null,
@@ -127,8 +127,8 @@ r.post('/:id/launch', (req, res) => {
   const c = get('SELECT * FROM campaigns WHERE id = ?', req.params.id);
   if (!c) throw bad('Campaign not found.', 404);
   if (!['draft', 'paused', 'scheduled'].includes(c.status)) throw bad('This campaign has already run.', 409);
-  if (c.channel === 'openwa' && !c.session_id) throw bad('Choose the WhatsApp number to send from.');
-  if (c.channel === 'openwa' && !String(c.body || '').trim()) throw bad('Write the message first.');
+  if (c.channel !== 'meta' && !c.session_id) throw bad('Choose the WhatsApp number to send from.');
+  if (c.channel !== 'meta' && !String(c.body || '').trim()) throw bad('Write the message first.');
   if (c.channel === 'meta' && !JSON.parse(c.meta_template || 'null')?.name) throw bad('Choose an approved Meta template.');
   if (c.status === 'draft') {
     const { total, skipped } = buildRecipients(c);

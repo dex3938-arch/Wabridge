@@ -134,6 +134,23 @@ function Simulator() {
   );
 }
 
+const GEMINI_MODELS = [
+  { value: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Recommended — Free Tier & Fast)' },
+  { value: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Latest — Free Tier & Smart)' },
+  { value: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (Stable & Fast)' },
+  { value: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Ultra Fast & Light)' },
+  { value: 'gemini-4-neon', label: 'Gemini 4 Neon (Deep Reasoning)' },
+];
+const LEGACY_GEMINI_MAP = {
+  'gemini-1.5-flash': 'gemini-3.8-flash',
+  'gemini-1.5-pro': 'gemini-4-neon',
+  'gemini-2.0-flash': 'gemini-3.8-flash',
+  'gemini-2.0-flash-lite': 'gemini-3.5-flash-lite',
+  'gemini-2.5-flash': 'gemini-3.8-flash',
+  'gemini-2.5-pro': 'gemini-3.8-flash',
+};
+const normalizeGeminiModel = (m) => LEGACY_GEMINI_MAP[m] || (GEMINI_MODELS.some((x) => x.value === m) ? m : 'gemini-3.8-flash');
+
 function AiTab() {
   const { data, reload } = useLoad(() => api.get('/api/settings'), []);
   const [ai, setAi] = useState(null);
@@ -144,7 +161,11 @@ function AiTab() {
   const toast = useToast();
   const { user } = useAuth();
   useEffect(() => {
-    if (data) setAi(data.ai);
+    if (data) {
+      const loaded = data.ai;
+      const p = loaded.provider || (loaded.apiKey?.startsWith('sk-ant-') || loaded.model?.startsWith('claude') ? 'anthropic' : 'gemini');
+      setAi(p === 'gemini' ? { ...loaded, model: normalizeGeminiModel(loaded.model) } : loaded);
+    }
   }, [data]);
   if (!ai) return <div className="flex justify-center py-12"><Spinner /></div>;
   const save = async () => {
@@ -189,7 +210,7 @@ function AiTab() {
     setAi({
       ...ai,
       provider: newProvider,
-      model: newProvider === 'gemini' ? 'gemini-2.5-flash' : 'claude-sonnet-5-5',
+      model: newProvider === 'gemini' ? 'gemini-3.8-flash' : 'claude-sonnet-5-5',
     });
   };
 
@@ -198,7 +219,7 @@ function AiTab() {
     let nextModel = ai.model;
     if (val.startsWith('AIza')) {
       nextProvider = 'gemini';
-      if (!nextModel?.startsWith('gemini')) nextModel = 'gemini-2.5-flash';
+      if (!nextModel?.startsWith('gemini') || LEGACY_GEMINI_MAP[nextModel]) nextModel = 'gemini-3.8-flash';
     } else if (val.startsWith('sk-ant-')) {
       nextProvider = 'anthropic';
       if (!nextModel?.startsWith('claude')) nextModel = 'claude-sonnet-5-5';
@@ -225,11 +246,10 @@ function AiTab() {
             </Field>
             <Field label="Model">
               {provider === 'gemini' ? (
-                <Select value={ai.model} onChange={(e) => setAi({ ...ai, model: e.target.value })}>
-                  <option value="gemini-2.5-flash">Gemini 2.5 Flash (Recommended — Free & Smart)</option>
-                  <option value="gemini-1.5-flash">Gemini 1.5 Flash (Ultra Fast & Free)</option>
-                  <option value="gemini-2.0-flash">Gemini 2.0 Flash (Next-Gen & Free)</option>
-                  <option value="gemini-1.5-pro">Gemini 1.5 Pro (Deep Reasoning & Free)</option>
+                <Select value={normalizeGeminiModel(ai.model)} onChange={(e) => setAi({ ...ai, model: e.target.value })}>
+                  {GEMINI_MODELS.map((m) => (
+                    <option key={m.value} value={m.value}>{m.label}</option>
+                  ))}
                 </Select>
               ) : (
                 <Select value={ai.model} onChange={(e) => setAi({ ...ai, model: e.target.value })}>
@@ -441,7 +461,7 @@ export default function Automations() {
       )}
       {tab === 'ai' && <AiTab />}
       {tab === 'hours' && <HoursTab />}
-      <RuleModal rule={editing} numbers={(numbers.data?.numbers || []).filter((n) => n.channel === 'openwa')} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />
+      <RuleModal rule={editing} numbers={(numbers.data?.numbers || []).filter((n) => n.channel !== 'meta')} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />
     </div>
   );
 }

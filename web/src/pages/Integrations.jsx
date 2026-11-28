@@ -153,7 +153,7 @@ function ApiTab() {
   -H "X-WaBridge-Key: wb_live_…" -H "Content-Type: application/json" \\
   -d '{"phone":"919876543210","name":"Priya","tags":["website-lead"],"optedIn":true}'`],
             ['List numbers', `curl ${base}/api/v1/numbers -H "X-WaBridge-Key: wb_live_…"`],
-            ['Any engine endpoint (full OpenWA API)', `# /api/v1/engine/<path> → engine /api/<path>
+            ['Any engine endpoint (WhatsApp Engine API)', `# /api/v1/engine/<path> → engine /api/<path>
 curl ${base}/api/v1/engine/sessions -H "X-WaBridge-Key: wb_live_…"`],
           ].map(([t, c]) => (
             <div key={t}>
@@ -162,7 +162,7 @@ curl ${base}/api/v1/engine/sessions -H "X-WaBridge-Key: wb_live_…"`],
             </div>
           ))}
         </div>
-        <p className="px-5 pb-5 text-xs text-slate-500">Options for /messages: <span className="kbd">numberId</span> to pick a sender, <span className="kbd">channel</span> = auto | openwa | meta. With <b>auto</b>, if no linked number is connected the official Meta channel is used (when configured).</p>
+        <p className="px-5 pb-5 text-xs text-slate-500">Options for /messages: <span className="kbd">numberId</span> to pick a sender, <span className="kbd">channel</span> = auto | whatsapp | meta. With <b>auto</b>, if no linked number is connected the official Meta channel is used (when configured).</p>
       </Card>
     </div>
   );

@@ -174,7 +174,7 @@ r.post('/new', (req, res) => {
   const { sessionId, phone, name } = req.body || {};
   const p = normalizePhone(phone);
   if (!p || !sessionId) throw bad('Choose a number and enter a phone number.');
-  const conv = upsertConversation({ sessionId, chatId: toChatId(p), name, channel: sessionId === META_SESSION ? 'meta' : 'openwa' });
+  const conv = upsertConversation({ sessionId, chatId: toChatId(p), name, channel: sessionId === META_SESSION ? 'meta' : 'whatsapp' });
   res.json({ conversation: conversationView(conv.id) });
 });
 

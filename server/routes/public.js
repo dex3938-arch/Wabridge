@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { all, get, run, parseJson } from '../db.js';
 import { requireApiKey } from '../auth.js';
-import { request } from '../services/openwa.js';
+import { request, engine } from '../services/openwa.js';
 import { engineState } from '../services/monitor.js';
 import { sendMessage, upsertContact } from '../services/messaging.js';
 import { metaReady, META_SESSION, metaSendTemplate } from '../services/meta.js';
@@ -104,9 +104,16 @@ r.get('/conversations', (req, res) => {
   res.json({ conversations: rows });
 });
 
-// Full engine passthrough: /api/v1/engine/<anything> → OpenWA /api/<anything>
+// Full engine passthrough: /api/v1/engine/<anything>
 r.all('/engine/*path', async (req, res) => {
   const sub = [].concat(req.params.path).join('/');
+  const useExternal = process.env.USE_EXTERNAL_OPENWA === 'true' || process.env.USE_EXTERNAL_OPENWA === '1';
+  if (!useExternal) {
+    if (req.method === 'GET' && sub === 'health') return res.json(await engine.health());
+    if (req.method === 'GET' && sub === 'sessions') return res.json(await engine.listSessions());
+    if (req.method === 'GET' && sub === 'stats/overview') return res.json(await engine.statsOverview());
+    return res.status(501).json({ error: `Endpoint "/api/${sub}" requires an external engine. Embedded Baileys supports /health, /sessions, and /stats/overview.` });
+  }
   const out = await request(req.method, `/api/${sub}`, {
     body: ['GET', 'HEAD', 'DELETE'].includes(req.method) ? undefined : req.body,
     query: req.query,

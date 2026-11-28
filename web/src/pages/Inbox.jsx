@@ -455,7 +455,7 @@ export default function Inbox() {
     if (!window.confirm('Delete this message from chat history?')) return;
     try {
       await api.delete(`/api/conversations/${activeId}/messages/${msgId}`);
-      setMsgs((prev) => prev.filter((m) => m.id !== msgId));
+      setMessages((prev) => prev.filter((m) => m.id !== msgId));
       toast('Message deleted');
       loadList();
     } catch (e) {
@@ -468,7 +468,7 @@ export default function Inbox() {
     if (!window.confirm('Are you sure you want to delete all messages in this chat history? This cannot be undone.')) return;
     try {
       await api.delete(`/api/conversations/${activeId}/messages`);
-      setMsgs([]);
+      setMessages([]);
       toast('Chat history cleared');
       loadList();
     } catch (e) {

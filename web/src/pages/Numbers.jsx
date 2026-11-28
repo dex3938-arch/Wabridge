@@ -232,7 +232,7 @@ function NumberCard({ n, onAction, onQr, onEdit, isAdmin }) {
   const official = n.channel === 'meta';
   const day = n.warmupDay;
   const suggested = day ? WARMUP[Math.min(day, WARMUP.length) - 1] : null;
-  const needsQr = ['qr_ready', 'created', 'initializing', 'authenticating'].includes(n.status);
+  const needsQr = ['qr_ready', 'qr_pending', 'connecting', 'created', 'initializing', 'authenticating'].includes(n.status);
   return (
     <Card className="flex flex-col">
       <div className="flex items-start gap-4 p-5">
@@ -270,9 +270,9 @@ function NumberCard({ n, onAction, onQr, onEdit, isAdmin }) {
       {!official && isAdmin && (
         <div className="mt-auto flex flex-wrap gap-1.5 p-4">
           {needsQr && <Button size="sm" icon={QrCode} onClick={() => onQr(n)}>Show QR</Button>}
-          {['created', 'disconnected', 'failed'].includes(n.status) && <Button size="sm" variant="soft" icon={Play} onClick={() => onAction(n, 'start')}>Start</Button>}
+          {['created', 'disconnected', 'failed', 'stopped', 'logged_out'].includes(n.status) && <Button size="sm" variant="soft" icon={Play} onClick={() => onAction(n, 'start')}>Start</Button>}
           {n.status === 'ready' && <Button size="sm" variant="secondary" icon={RefreshCcw} onClick={() => onAction(n, 'sync-chats')}>Sync chats</Button>}
-          {!['created', 'disconnected'].includes(n.status) && <Button size="sm" variant="ghost" icon={Square} onClick={() => onAction(n, 'stop')}>Stop</Button>}
+          {!['created', 'disconnected', 'stopped', 'logged_out'].includes(n.status) && <Button size="sm" variant="ghost" icon={Square} onClick={() => onAction(n, 'stop')}>Stop</Button>}
           <Button size="sm" variant="ghost" icon={RotateCw} onClick={() => onAction(n, 'restart')}>Restart</Button>
           <Button size="sm" variant="ghost" icon={Settings2} onClick={() => onEdit(n)}>Settings</Button>
           {n.status === 'ready' && <Button size="sm" variant="ghost" icon={Unlink} onClick={() => onAction(n, 'logout')}>Unlink</Button>}

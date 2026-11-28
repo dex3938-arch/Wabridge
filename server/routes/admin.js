@@ -205,6 +205,12 @@ activity.get('/', (req, res) => {
 export const explorer = Router();
 explorer.use(requireAdmin);
 explorer.get('/spec', async (req, res) => {
+  if (!(process.env.USE_EXTERNAL_OPENWA === 'true' || process.env.USE_EXTERNAL_OPENWA === '1')) {
+    return res.json({
+      endpoints: [],
+      note: 'WaBridge is running the embedded Baileys engine. External engine API docs are only available when an external engine is configured.',
+    });
+  }
   const out = await request('GET', '/api/docs-json', { raw: true });
   if (out.status !== 200 || typeof out.data !== 'object') {
     return res.json({ endpoints: [], note: 'Engine API docs are disabled. Set ENABLE_SWAGGER=true on the engine to list endpoints here.' });

@@ -284,7 +284,7 @@ export const DEFAULT_SETTINGS = {
     enabled: false,
     provider: 'gemini',
     apiKey: '',
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.8-flash',
     effort: 'low',
     persona:
       'You are a friendly, concise customer-support assistant for our business on WhatsApp. Reply in the same language the customer uses (English, Hindi or Hinglish). Keep replies short (1-4 sentences). If you do not know something, say a team member will follow up.',

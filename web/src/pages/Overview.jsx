@@ -68,7 +68,7 @@ export default function Overview() {
 
       {!data.engine.online && (
         <Callout tone="red" icon={AlertTriangle} title="The WhatsApp engine is offline">
-          WaBridge cannot reach the OpenWA engine. Start it (see README → “Run”), then check Settings → Engine. {data.engine.error}
+          WaBridge cannot reach the WhatsApp engine. Check Settings → Engine or restart the server. {data.engine.error}
         </Callout>
       )}
       {data.engine.online && noNumbers && (
