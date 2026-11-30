@@ -1,4 +1,4 @@
 Contact: mailto:dex3938@gmail.com
-Expires: 2027-11-30T17:42:15.674Z
+Expires: 2027-11-30T17:43:59.307Z
 Preferred-Languages: en, hi
-Canonical: https://wabridge-3253.onrender.com/.well-known/security.txt
+Canonical: https://wa.smart10x.in/.well-known/security.txt
