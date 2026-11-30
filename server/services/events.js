@@ -36,7 +36,7 @@ function conversationOf(event, data) {
   if (!data || typeof data !== 'object') return null;
   if (data.conversationId) return Number(data.conversationId);
   if (data.conversation?.id) return Number(data.conversation.id);
-  if (event === 'conversation' && data.id) return Number(data.id);
+  if ((event === 'conversation' || event === 'conversation.deleted') && data.id) return Number(data.id);
   return null;
 }
 

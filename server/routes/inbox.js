@@ -24,10 +24,10 @@ import { sessionWorkspace, workspaceAccounts } from '../platform.js';
 const r = Router();
 const bad = (msg, status = 400, code) => Object.assign(new Error(msg), { status, code });
 
-// Every /:id route first checks that this person may see the chat (owner-shared chats only for
-// members without "all chats"). Unknown or hidden chats both answer 404.
+// Every /:id route first checks that id is strictly numeric and this person may see the chat
+// (owner-shared chats only for members without "all chats"). Unknown, malformed, or hidden chats all answer 404.
 r.param('id', (req, res, next, id) => {
-  if (!/^\d+$/.test(String(id))) return next();
+  if (!/^\d+$/.test(String(id))) return next(bad('Conversation not found.', 404, 'NOT_FOUND'));
   try {
     assertConversation(req.user, id);
     next();
@@ -72,6 +72,18 @@ r.post('/start', async (req, res) => {
   if (name) upsertContact(p, name, 'manual');
   const out = await sendMessage({ sessionId, phone: p, text: text.trim(), name, author: 'agent' });
   res.json(out);
+});
+
+r.post('/new', (req, res) => {
+  requireAllChats(req);
+  const { sessionId, phone, name } = req.body || {};
+  const p = normalizePhone(phone);
+  if (!p || !sessionId) throw bad('Choose a number and enter a phone number.');
+  if (sessionId !== META_SESSION && sessionWorkspace(sessionId) !== currentWorkspaceId()) {
+    throw bad('This WhatsApp number does not belong to your workspace.', 403, 'NOT_YOUR_NUMBER');
+  }
+  const conv = upsertConversation({ sessionId, chatId: toChatId(p), name, channel: sessionId === META_SESSION ? 'meta' : 'whatsapp' });
+  res.json({ conversation: conversationView(conv.id) });
 });
 
 r.get('/:id', (req, res) => {
@@ -242,18 +254,6 @@ r.post('/:id/drafts/:draftId/send', async (req, res) => {
 r.post('/:id/drafts/:draftId/discard', (req, res) => {
   discardDraft(Number(req.params.id), Number(req.params.draftId), req.user.id);
   res.json({ ok: true });
-});
-
-r.post('/new', (req, res) => {
-  requireAllChats(req);
-  const { sessionId, phone, name } = req.body || {};
-  const p = normalizePhone(phone);
-  if (!p || !sessionId) throw bad('Choose a number and enter a phone number.');
-  if (sessionId !== META_SESSION && sessionWorkspace(sessionId) !== currentWorkspaceId()) {
-    throw bad('This WhatsApp number does not belong to your workspace.', 403, 'NOT_YOUR_NUMBER');
-  }
-  const conv = upsertConversation({ sessionId, chatId: toChatId(p), name, channel: sessionId === META_SESSION ? 'meta' : 'whatsapp' });
-  res.json({ conversation: conversationView(conv.id) });
 });
 
 // Clear all chat history for a conversation

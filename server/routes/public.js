@@ -116,8 +116,16 @@ r.get('/conversations', (req, res) => {
 // → engine /api/sessions/<own id>/<anything>. Engine-wide endpoints, other workspaces' numbers and
 // webhook settings (which would redirect or stop WaBridge's own events) are refused.
 r.all('/engine/*path', async (req, res) => {
-  const sub = [].concat(req.params.path).join('/');
-  const [first, sessionId, area] = sub.split('/');
+  const parts = [].concat(req.params.path).flatMap((p) => String(p).split('/'));
+  for (const p of parts) {
+    let decoded = p;
+    try { decoded = decodeURIComponent(p); } catch { throw bad('Invalid engine path.', 400); }
+    if (p === '.' || p === '..' || decoded === '.' || decoded === '..' || decoded.includes('/')) {
+      throw bad('Invalid engine path.', 400);
+    }
+  }
+  const sub = parts.join('/');
+  const [first, sessionId, area] = parts;
   if (first === 'health' && req.method === 'GET') {
     const out = await request('GET', '/api/health', { raw: true, timeoutMs: 10000 });
     return res.status(out.status).json(out.data);
