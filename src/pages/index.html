@@ -9,12 +9,12 @@
 <section class="hero">
   <div class="container split">
     <div>
-      <span class="eyebrow"><span class="dot"></span>Self-hosted WhatsApp workspace</span>
       <h1>Every WhatsApp chat, <span class="grad">one calm team inbox.</span></h1>
       <p class="lead">WaBridge links your business number by QR code and gives your team a shared inbox, a simple CRM, safe broadcast campaigns, keyword auto-replies and an AI assistant — all running on your own laptop or server.</p>
       <div class="actions">
         <a class="btn btn-primary" href="/signup">Open Workspace <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
         <a class="btn btn-glass" href="/login">Sign in</a>
+        {{#if githubUrl}}<a class="btn btn-glass" href="{{githubUrl}}" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-github"/></svg>GitHub</a>{{/if}}
       </div>
       <ul class="hero-points">
         <li><svg aria-hidden="true"><use href="#i-check"/></svg>No Meta App ID needed</li>
@@ -52,7 +52,7 @@
 <section class="section" id="product">
   <div class="container">
     <div class="center reveal">
-      <span class="eyebrow"><span class="dot"></span>The product</span>
+      <span class="eyebrow">The product</span>
       <h2>A shared inbox your whole team can work from</h2>
       <p class="lead">No more passing one phone around the counter. Every message from every linked number lands in one live inbox — assign chats, leave notes, reply with saved templates and see when customers read your message.</p>
     </div>
@@ -68,7 +68,7 @@
 <section class="section" id="features">
   <div class="container">
     <div class="center reveal">
-      <span class="eyebrow"><span class="dot"></span>What you get</span>
+      <span class="eyebrow">What you get</span>
       <h2>Everything a growing business needs on WhatsApp</h2>
       <p class="lead">Built around how small teams actually sell and support on WhatsApp in India — quick replies, festive offers, order updates and a lot of “price kitna hai?”.</p>
     </div>
@@ -113,7 +113,7 @@
 <section class="section" id="safety">
   <div class="container split">
     <div class="reveal">
-      <span class="eyebrow"><span class="dot"></span>Number health</span>
+      <span class="eyebrow">Number health</span>
       <h2>Designed to keep your WhatsApp number healthy</h2>
       <p class="lead">Unofficial automation always carries some risk, so WaBridge builds the careful habits in — instead of leaving them to memory.</p>
       <ul class="checks">
@@ -136,7 +136,7 @@
 <section class="section" id="how">
   <div class="container">
     <div class="center reveal">
-      <span class="eyebrow"><span class="dot"></span>Three steps</span>
+      <span class="eyebrow">Three steps</span>
       <h2>From download to first reply in about ten minutes</h2>
     </div>
     <ol class="steps mt-2 list-reset">
@@ -153,7 +153,7 @@
 <section class="section" id="industries">
   <div class="container">
     <div class="center reveal">
-      <span class="eyebrow"><span class="dot"></span>Who it is for</span>
+      <span class="eyebrow">Who it is for</span>
       <h2>Made for businesses that live on WhatsApp</h2>
     </div>
     <div class="grid grid-4 mt-2">
@@ -180,7 +180,7 @@
 <section class="section" id="compare">
   <div class="container narrow">
     <div class="center reveal">
-      <span class="eyebrow"><span class="dot"></span>Why self-hosted</span>
+      <span class="eyebrow">Why self-hosted</span>
       <h2>How WaBridge differs from a typical hosted tool</h2>
     </div>
     <div class="glass table-wrap mt-2 reveal">
@@ -203,7 +203,7 @@
 <section class="section" id="faq">
   <div class="container">
     <div class="center reveal">
-      <span class="eyebrow"><span class="dot"></span>Questions</span>
+      <span class="eyebrow">Questions</span>
       <h2>Frequently asked questions</h2>
     </div>
     <div class="faq mt-2">
@@ -243,6 +243,7 @@
       <div class="actions">
         <a class="btn btn-glass" href="how-it-works.html#install">Get started <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
         <a class="btn btn-primary" href="contact.html">Talk to us</a>
+        {{#if githubUrl}}<a class="btn btn-primary" href="{{githubUrl}}" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-github"/></svg>Star on GitHub</a>{{/if}}
       </div>
     </div>
   </div>

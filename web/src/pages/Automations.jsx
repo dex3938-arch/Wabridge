@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Bot, Plus, Pencil, Trash2, Sparkles, Zap, Hand, Moon, MessageCircle, FlaskConical, Send, Clock3, KeyRound, ShieldCheck } from 'lucide-react';
 import { api } from '../lib/api.js';
-import { useLoad, useToast, useAuth } from '../lib/app.jsx';
+import { useLoad, useToast, useAuth, access } from '../lib/app.jsx';
 import { Badge, Button, Card, CardHeader, EmptyState, Field, Input, Modal, PageHeader, Select, Tabs, Textarea, Toggle, useConfirm, Spinner, Callout, cx } from '../components/ui.jsx';
 import { num, timeAgo } from '../lib/format.js';
 
@@ -134,22 +134,47 @@ function Simulator() {
   );
 }
 
-const GEMINI_MODELS = [
-  { value: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Recommended — Free Tier & Fast)' },
-  { value: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Latest — Free Tier & Smart)' },
-  { value: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (Stable & Fast)' },
-  { value: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Ultra Fast & Light)' },
-  { value: 'gemini-4-neon', label: 'Gemini 4 Neon (Deep Reasoning)' },
-];
-const LEGACY_GEMINI_MAP = {
-  'gemini-1.5-flash': 'gemini-3.8-flash',
-  'gemini-1.5-pro': 'gemini-4-neon',
-  'gemini-2.0-flash': 'gemini-3.8-flash',
-  'gemini-2.0-flash-lite': 'gemini-3.5-flash-lite',
-  'gemini-2.5-flash': 'gemini-3.8-flash',
-  'gemini-2.5-pro': 'gemini-3.8-flash',
+const AI_PROVIDERS = {
+  gemini: {
+    label: 'Google Gemini',
+    defaultModel: 'gemini-3.8-flash',
+    keyLabel: 'Gemini API key',
+    keyPlaceholder: 'AIza…',
+    keyHint: 'Get a free key at aistudio.google.com/apikey. Stored only in your local database.',
+    models: [
+      { value: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (recommended, free tier)' },
+      { value: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (free tier)' },
+      { value: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (fast)' },
+      { value: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (ultra-low cost)' },
+      { value: 'gemini-4-neon', label: 'Gemini 4 Neon (high reasoning)' },
+    ],
+  },
+  groq: {
+    label: 'Groq (Llama / GPT-OSS)',
+    defaultModel: 'llama-3.3-70b-versatile',
+    keyLabel: 'Groq API key',
+    keyPlaceholder: 'gsk_…',
+    keyHint: 'Get a free key at console.groq.com/keys. Ultra-fast inference.',
+    models: [
+      { value: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B Versatile (recommended)' },
+      { value: 'openai/gpt-oss-120b', label: 'OpenAI GPT-OSS 120B (reasoning)' },
+      { value: 'openai/gpt-oss-20b', label: 'OpenAI GPT-OSS 20B (fast)' },
+      { value: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B Instant (fastest)' },
+    ],
+  },
+  anthropic: {
+    label: 'Anthropic Claude',
+    defaultModel: 'claude-opus-5-5',
+    keyLabel: 'Anthropic API key',
+    keyPlaceholder: 'sk-ant-…',
+    keyHint: 'Get one at console.anthropic.com → API keys. Stored only in your local database.',
+    models: [
+      { value: 'claude-opus-5-5', label: 'Claude Opus 5.5 (best quality)' },
+      { value: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (fast, lower cost)' },
+      { value: 'claude-haiku-5-5', label: 'Claude Haiku 5.5 (fastest, cheapest)' },
+    ],
+  },
 };
-const normalizeGeminiModel = (m) => LEGACY_GEMINI_MAP[m] || (GEMINI_MODELS.some((x) => x.value === m) ? m : 'gemini-3.8-flash');
 
 function AiTab() {
   const { data, reload } = useLoad(() => api.get('/api/settings'), []);
@@ -157,21 +182,39 @@ function AiTab() {
   const [busy, setBusy] = useState(false);
   const [test, setTest] = useState('');
   const [reply, setReply] = useState('');
+  const [replyMeta, setReplyMeta] = useState(null);
   const [testing, setTesting] = useState(false);
   const toast = useToast();
   const { user } = useAuth();
   useEffect(() => {
-    if (data) {
-      const loaded = data.ai;
-      const p = loaded.provider || (loaded.apiKey?.startsWith('sk-ant-') || loaded.model?.startsWith('claude') ? 'anthropic' : 'gemini');
-      setAi(p === 'gemini' ? { ...loaded, model: normalizeGeminiModel(loaded.model) } : loaded);
-    }
+    if (data) setAi({ provider: 'gemini', ...data.ai });
   }, [data]);
   if (!ai) return <div className="flex justify-center py-12"><Spinner /></div>;
+  const provider = AI_PROVIDERS[ai.provider] ? ai.provider : 'gemini';
+  const meta = AI_PROVIDERS[provider];
+  const changeProvider = (next) => {
+    const cfg = AI_PROVIDERS[next] || AI_PROVIDERS.gemini;
+    const valid = cfg.models.some((m) => m.value === ai.model);
+    setAi({ ...ai, provider: next, model: valid ? ai.model : cfg.defaultModel });
+  };
+  const onKeyChange = (val) => {
+    const trimmed = val.trim();
+    let nextProvider = provider;
+    if (trimmed.startsWith('AIza')) nextProvider = 'gemini';
+    else if (trimmed.startsWith('gsk_')) nextProvider = 'groq';
+    else if (trimmed.startsWith('sk-ant-')) nextProvider = 'anthropic';
+    if (nextProvider !== provider) {
+      const cfg = AI_PROVIDERS[nextProvider];
+      const valid = cfg.models.some((m) => m.value === ai.model);
+      setAi({ ...ai, apiKey: val, provider: nextProvider, model: valid ? ai.model : cfg.defaultModel });
+    } else {
+      setAi({ ...ai, apiKey: val });
+    }
+  };
   const save = async () => {
     setBusy(true);
     try {
-      await api.put('/api/settings/ai', ai);
+      await api.put('/api/settings/ai', { ...ai, provider });
       toast('AI settings saved');
       reload();
     } catch (e) {
@@ -183,117 +226,44 @@ function AiTab() {
   const runTest = async () => {
     setTesting(true);
     setReply('');
-    const provider = ai.provider || (ai.apiKey?.startsWith('AIza') || ai.model?.startsWith('gemini') ? 'gemini' : 'anthropic');
+    setReplyMeta(null);
     try {
-      const out = await api.post('/api/ai/test', {
-        text: test,
-        overrides: {
-          provider,
-          apiKey: ai.apiKey,
-          persona: ai.persona,
-          knowledge: ai.knowledge,
-          model: ai.model,
-          effort: ai.effort,
-        },
-      });
+      const overrides = { provider, persona: ai.persona, knowledge: ai.knowledge, model: ai.model, effort: ai.effort };
+      if (ai.apiKey && !String(ai.apiKey).startsWith('••••')) overrides.apiKey = ai.apiKey;
+      const out = await api.post('/api/ai/test', { text: test, overrides });
       setReply(out.reply);
+      setReplyMeta({ confidence: out.confidence, needsHuman: out.needsHuman });
     } catch (e) {
       setReply(`⚠️ ${e.message}`);
     } finally {
       setTesting(false);
     }
   };
-
-  const provider = ai.provider || (ai.apiKey?.startsWith('AIza') || ai.model?.startsWith('gemini') ? 'gemini' : 'anthropic');
-
-  const handleProviderChange = (newProvider) => {
-    setAi({
-      ...ai,
-      provider: newProvider,
-      model: newProvider === 'gemini' ? 'gemini-3.8-flash' : 'claude-sonnet-5-5',
-    });
-  };
-
-  const handleKeyChange = (val) => {
-    let nextProvider = provider;
-    let nextModel = ai.model;
-    if (val.startsWith('AIza')) {
-      nextProvider = 'gemini';
-      if (!nextModel?.startsWith('gemini') || LEGACY_GEMINI_MAP[nextModel]) nextModel = 'gemini-3.8-flash';
-    } else if (val.startsWith('sk-ant-')) {
-      nextProvider = 'anthropic';
-      if (!nextModel?.startsWith('claude')) nextModel = 'claude-sonnet-5-5';
-    }
-    setAi({ ...ai, apiKey: val, provider: nextProvider, model: nextModel });
-  };
-
+  const readOnlyKey = !access(user).isAdmin || access(user).viewing;
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
       <Card>
-        <CardHeader
-          title={`AI assistant (${provider === 'gemini' ? 'Google Gemini' : 'Claude'})`}
-          description="Answers customers automatically when no keyword rule matches, using your knowledge base."
-          icon={Sparkles}
-          action={<Toggle checked={ai.enabled} onChange={(v) => setAi({ ...ai, enabled: v })} />}
-        />
+        <CardHeader title={`AI assistant (${meta.label})`} description="Answers customers in Inbox automatically when no rule matches, using your knowledge base." icon={Sparkles}
+          action={<Toggle checked={ai.enabled} onChange={(v) => setAi({ ...ai, enabled: v })} />} />
         <div className="space-y-5 p-5">
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="AI Provider">
-              <Select value={provider} onChange={(e) => handleProviderChange(e.target.value)}>
-                <option value="gemini">Google Gemini (Free — Google AI Studio)</option>
-                <option value="anthropic">Anthropic Claude (Paid API key)</option>
+            <Field label="AI provider">
+              <Select value={provider} onChange={(e) => changeProvider(e.target.value)}>
+                {Object.entries(AI_PROVIDERS).map(([k, p]) => <option key={k} value={k}>{p.label}</option>)}
               </Select>
             </Field>
-            <Field label="Model">
-              {provider === 'gemini' ? (
-                <Select value={normalizeGeminiModel(ai.model)} onChange={(e) => setAi({ ...ai, model: e.target.value })}>
-                  {GEMINI_MODELS.map((m) => (
-                    <option key={m.value} value={m.value}>{m.label}</option>
-                  ))}
-                </Select>
-              ) : (
-                <Select value={ai.model} onChange={(e) => setAi({ ...ai, model: e.target.value })}>
-                  <option value="claude-sonnet-5-5">Claude Sonnet 5.5 (Fast, balanced)</option>
-                  <option value="claude-haiku-5-5">Claude Haiku 5.5 (Fastest, cheapest)</option>
-                  <option value="claude-opus-5-5">Claude Opus 5.5 (Best quality)</option>
-                </Select>
-              )}
+            <Field label={meta.keyLabel} hint={ai.apiKeyFromEnv ? 'Using the platform key from the server settings.' : meta.keyHint}>
+              <Input type="password" value={ai.apiKey} onChange={(e) => onKeyChange(e.target.value)} placeholder={ai.apiKeySet ? 'Saved — type to replace' : meta.keyPlaceholder} disabled={readOnlyKey} />
             </Field>
           </div>
-
-          <Field
-            label={provider === 'gemini' ? 'Google Gemini API key' : 'Anthropic API key'}
-            hint={
-              provider === 'gemini' ? (
-                <span>
-                  Get a 100% free API key from{' '}
-                  <a
-                    href="https://aistudio.google.com/app/apikey"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium text-brand-600 underline dark:text-brand-400"
-                  >
-                    aistudio.google.com
-                  </a>{' '}
-                  (no credit card required).
-                </span>
-              ) : ai.apiKeyFromEnv ? (
-                'Using ANTHROPIC_API_KEY from server environment.'
-              ) : (
-                'Get one at console.anthropic.com → API keys. Stored only in your local database.'
-              )
-            }
-          >
-            <Input
-              type="password"
-              value={ai.apiKey}
-              onChange={(e) => handleKeyChange(e.target.value)}
-              placeholder={ai.apiKeySet ? 'Saved — type to replace' : provider === 'gemini' ? 'AIzaSy…' : 'sk-ant-…'}
-              disabled={user?.role !== 'admin'}
-            />
-          </Field>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Thinking effort" hint="Low is right for chat replies.">
+            <Field label="Model">
+              <Select value={ai.model} onChange={(e) => setAi({ ...ai, model: e.target.value })}>
+                {meta.models.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+                {!meta.models.some((m) => m.value === ai.model) && ai.model && <option value={ai.model}>{ai.model}</option>}
+              </Select>
+            </Field>
+            <Field label="Thinking effort" hint={provider === 'groq' ? 'Applies to Gemini & Claude models.' : 'Low is right for chat replies.'}>
               <Select value={ai.effort} onChange={(e) => setAi({ ...ai, effort: e.target.value })}>
                 <option value="low">Low (fast)</option>
                 <option value="medium">Medium</option>
@@ -309,6 +279,17 @@ function AiTab() {
             <Field label="Hand-off keywords" hint="Pauses the bot and flags the chat for a person."><Input value={ai.handoffKeywords} onChange={(e) => setAi({ ...ai, handoffKeywords: e.target.value })} /></Field>
             <Field label="Max AI replies per chat per hour"><Input type="number" value={ai.maxPerHour} onChange={(e) => setAi({ ...ai, maxPerHour: Number(e.target.value) })} /></Field>
           </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Reply mode" hint={ai.mode === 'approve' ? 'Every AI reply waits in Inbox → AI drafts until a person sends, edits or discards it.' : 'Confident replies go out by themselves. Unsure ones wait in Inbox → AI drafts.'}>
+              <Select value={ai.mode || 'auto'} onChange={(e) => setAi({ ...ai, mode: e.target.value })}>
+                <option value="auto">Send automatically</option>
+                <option value="approve">Ask me first (approve every reply)</option>
+              </Select>
+            </Field>
+            <div className="sm:pt-6">
+              <Toggle checked={ai.leadCapture !== false} onChange={(v) => setAi({ ...ai, leadCapture: v })} label="Lead capture" description="Saves name, requirement, budget and a lead-hot / warm / cold tag on the contact." />
+            </div>
+          </div>
           <div className="flex justify-end"><Button onClick={save} loading={busy}>Save AI settings</Button></div>
         </div>
       </Card>
@@ -318,11 +299,18 @@ function AiTab() {
           <div className="space-y-3 p-5">
             <Textarea value={test} onChange={(e) => setTest(e.target.value)} placeholder="Bhai website banane ka kitna lagega?" className="min-h-20" />
             <Button size="sm" icon={Sparkles} onClick={runTest} loading={testing} disabled={!test.trim()}>Ask AI</Button>
+            {replyMeta && (
+              <div className="flex flex-wrap gap-2">
+                {replyMeta.confidence && <Badge tone={replyMeta.confidence === 'high' ? 'green' : replyMeta.confidence === 'medium' ? 'blue' : 'amber'}>{replyMeta.confidence} confidence</Badge>}
+                {replyMeta.needsHuman && <Badge tone="amber">Would hand off to a person</Badge>}
+                {!replyMeta.needsHuman && (ai.mode === 'approve' || replyMeta.confidence === 'low') && <Badge tone="violet">Would wait as a draft</Badge>}
+              </div>
+            )}
             {reply && <div className="rounded-2xl bg-violet-50 p-4 text-sm whitespace-pre-wrap text-violet-950 dark:bg-violet-500/10 dark:text-violet-100">{reply}</div>}
           </div>
         </Card>
         <Callout tone="brand" icon={ShieldCheck}>
-          The AI never runs in group chats, stops when a team member replies (human takeover), and answers safely based on your knowledge base.
+          The AI never runs in group chats or for contacts who sent STOP, stops when a team member replies (human takeover), and hands the chat to a person when the answer is not in your knowledge base.
         </Callout>
       </div>
     </div>
@@ -453,7 +441,7 @@ export default function Automations() {
               })
             )}
             <Callout tone="brand" icon={ShieldCheck}>
-              Order of checks for every incoming message: <b>opt-out / opt-in words</b> → <b>human takeover</b> (a person replied recently) → <b>rules by priority</b> → <b>AI assistant</b>.
+              Order of checks for every incoming message: <b>opt-out / opt-in words</b> → contacts who opted out get <b>nothing</b> → messages older than the backlog limit are skipped → <b>human takeover</b> → <b>hand-off words</b> → <b>rules by priority</b> → <b>AI assistant</b>.
             </Callout>
           </div>
           <Simulator />
@@ -461,7 +449,7 @@ export default function Automations() {
       )}
       {tab === 'ai' && <AiTab />}
       {tab === 'hours' && <HoursTab />}
-      <RuleModal rule={editing} numbers={(numbers.data?.numbers || []).filter((n) => n.channel !== 'meta')} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />
+      <RuleModal rule={editing} numbers={(numbers.data?.numbers || []).filter((n) => n.channel === 'whatsapp')} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />
     </div>
   );
 }

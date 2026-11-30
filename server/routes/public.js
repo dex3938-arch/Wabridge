@@ -1,23 +1,31 @@
 import { Router } from 'express';
 import { all, get, run, parseJson } from '../db.js';
 import { requireApiKey } from '../auth.js';
-import { request, engine } from '../services/openwa.js';
+import { request } from '../services/engine.js';
 import { engineState } from '../services/monitor.js';
 import { sendMessage, upsertContact } from '../services/messaging.js';
 import { metaReady, META_SESSION, metaSendTemplate } from '../services/meta.js';
 import { normalizePhone, personalise } from '../services/text.js';
+import { currentWorkspaceId } from '../context.js';
+import { workspaceSessionIds } from '../platform.js';
 
 // Public REST API for your own apps (CRM, website, n8n, …). Auth: X-WaBridge-Key header.
 const r = Router();
 r.use(requireApiKey);
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
+// This key's workspace only: its own linked numbers.
+const ownSessions = () => {
+  const own = new Set(workspaceSessionIds(currentWorkspaceId()));
+  return (engineState.sessions || []).filter((s) => own.has(s.id));
+};
+
 function pickSession(numberId, channel) {
   if (channel === 'meta') {
     if (!metaReady()) throw bad('The official Meta channel is not configured.', 409);
     return META_SESSION;
   }
-  const sessions = engineState.sessions || [];
+  const sessions = ownSessions();
   if (numberId) {
     const s = sessions.find((x) => x.id === numberId || x.name === numberId);
     if (!s) throw bad('Unknown numberId.', 404);
@@ -32,7 +40,7 @@ function pickSession(numberId, channel) {
 
 r.get('/numbers', (req, res) => {
   res.json({
-    numbers: (engineState.sessions || []).map((s) => ({ id: s.id, name: s.name, status: s.status, phone: s.phone })),
+    numbers: ownSessions().map((s) => ({ id: s.id, name: s.name, status: s.status, phone: s.phone })),
     officialChannel: metaReady(),
   });
 });
@@ -104,16 +112,20 @@ r.get('/conversations', (req, res) => {
   res.json({ conversations: rows });
 });
 
-// Full engine passthrough: /api/v1/engine/<anything>
+// Engine passthrough for this workspace's own numbers: /api/v1/engine/sessions/<own id>/<anything>
+// → engine /api/sessions/<own id>/<anything>. Engine-wide endpoints, other workspaces' numbers and
+// webhook settings (which would redirect or stop WaBridge's own events) are refused.
 r.all('/engine/*path', async (req, res) => {
   const sub = [].concat(req.params.path).join('/');
-  const useExternal = process.env.USE_EXTERNAL_OPENWA === 'true' || process.env.USE_EXTERNAL_OPENWA === '1';
-  if (!useExternal) {
-    if (req.method === 'GET' && sub === 'health') return res.json(await engine.health());
-    if (req.method === 'GET' && sub === 'sessions') return res.json(await engine.listSessions());
-    if (req.method === 'GET' && sub === 'stats/overview') return res.json(await engine.statsOverview());
-    return res.status(501).json({ error: `Endpoint "/api/${sub}" requires an external engine. Embedded Baileys supports /health, /sessions, and /stats/overview.` });
+  const [first, sessionId, area] = sub.split('/');
+  if (first === 'health' && req.method === 'GET') {
+    const out = await request('GET', '/api/health', { raw: true, timeoutMs: 10000 });
+    return res.status(out.status).json(out.data);
   }
+  if (first !== 'sessions' || !sessionId || !workspaceSessionIds(currentWorkspaceId()).includes(decodeURIComponent(sessionId))) {
+    throw bad('Only your own numbers are reachable here: /api/v1/engine/sessions/<numberId>/…', 403);
+  }
+  if (area === 'webhooks') throw bad('Webhooks are managed by WaBridge. Use Integrations → Webhooks instead.', 403);
   const out = await request(req.method, `/api/${sub}`, {
     body: ['GET', 'HEAD', 'DELETE'].includes(req.method) ? undefined : req.body,
     query: req.query,

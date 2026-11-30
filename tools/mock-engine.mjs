@@ -1,4 +1,4 @@
-// Stand-in OpenWA engine used ONLY to take marketing screenshots of WaBridge with a "connected" number.
+// Stand-in WhatsApp engine used ONLY to take marketing screenshots of WaBridge with a "connected" number.
 // node tools/mock-engine.mjs  → http://localhost:2799
 import http from 'node:http';
 

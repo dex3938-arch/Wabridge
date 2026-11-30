@@ -1,10 +1,39 @@
 import { Router } from 'express';
 import { all, get, getSettings } from '../db.js';
 import { engineState } from '../services/monitor.js';
+import { currentWorkspaceId } from '../context.js';
+import { workspaceSessionIds } from '../platform.js';
+import { seesAllChats } from '../access.js';
 
 const r = Router();
 
 r.get('/', (req, res) => {
+  const own = new Set(workspaceSessionIds(currentWorkspaceId()));
+  const sessions = (engineState.sessions || []).filter((s) => own.has(s.id));
+  const numbers = {
+    total: sessions.length,
+    ready: sessions.filter((s) => s.status === 'ready').length,
+    list: sessions.map((s) => ({ id: s.id, name: s.name, status: s.status, phone: s.phone })),
+  };
+  // Members who only see shared chats get counts for those chats; agents get nothing else.
+  const restricted = !seesAllChats(req.user);
+  if (restricted) {
+    const mine = get(
+      `SELECT SUM(status = 'open') AS open, SUM(status = 'pending') AS pending, SUM(unread > 0) AS unread
+         FROM conversations WHERE id IN (SELECT conversation_id FROM conversation_access WHERE user_id = ?)`,
+      req.user.id,
+    );
+    if (req.user.role === 'agent') {
+      return res.json({
+        minimal: true,
+        businessName: getSettings('general').businessName,
+        engine: { online: engineState.online, error: null },
+        numbers,
+        conversations: { open: mine.open || 0, pending: mine.pending || 0, unassigned: 0, unread: mine.unread || 0 },
+      });
+    }
+  }
+
   const today = "strftime('%Y-%m-%dT00:00:00Z','now')";
   const msgs = get(
     `SELECT SUM(direction = 'in') AS received, SUM(direction = 'out' AND status != 'failed') AS sent,
@@ -16,11 +45,18 @@ r.get('/', (req, res) => {
     `SELECT SUM(status IN ('delivered','read')) AS delivered, SUM(status = 'read') AS read, COUNT(*) AS total
        FROM messages WHERE direction = 'out' AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days')`,
   );
-  const convs = get(
-    `SELECT SUM(status = 'open') AS open, SUM(status = 'pending') AS pending,
-            SUM(assigned_to IS NULL AND status != 'closed') AS unassigned, SUM(unread > 0) AS unread
-       FROM conversations`,
-  );
+  const convs = restricted
+    ? get(
+        `SELECT SUM(status = 'open') AS open, SUM(status = 'pending') AS pending,
+                SUM(assigned_to IS NULL AND status != 'closed') AS unassigned, SUM(unread > 0) AS unread
+           FROM conversations WHERE id IN (SELECT conversation_id FROM conversation_access WHERE user_id = ?)`,
+        req.user.id,
+      )
+    : get(
+        `SELECT SUM(status = 'open') AS open, SUM(status = 'pending') AS pending,
+                SUM(assigned_to IS NULL AND status != 'closed') AS unassigned, SUM(unread > 0) AS unread
+           FROM conversations`,
+      );
   const contacts = get('SELECT COUNT(*) AS total, SUM(opted_out = 1) AS optedOut, SUM(opted_in = 1) AS optedIn FROM contacts');
   const campaigns = get(
     "SELECT SUM(status = 'running') AS running, SUM(status = 'scheduled') AS scheduled, SUM(status = 'completed') AS completed FROM campaigns",
@@ -56,15 +92,10 @@ r.get('/', (req, res) => {
     .sort((a, b) => a - b);
   const medianResponse = pairs.length ? pairs[Math.floor(pairs.length / 2)] : null;
 
-  const sessions = engineState.sessions || [];
   res.json({
     businessName: getSettings('general').businessName,
-    engine: { online: engineState.online, error: engineState.error },
-    numbers: {
-      total: sessions.length,
-      ready: sessions.filter((s) => s.status === 'ready').length,
-      list: sessions.map((s) => ({ id: s.id, name: s.name, status: s.status, phone: s.phone })),
-    },
+    engine: { online: engineState.online, error: req.user.isSuperAdmin ? engineState.error : null },
+    numbers,
     messages: {
       received: msgs.received || 0,
       sent: msgs.sent || 0,

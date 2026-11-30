@@ -1,4 +1,4 @@
-import { useEffect, useState, createContext, useContext, useCallback, useId } from 'react';
+import { useEffect, useState, createContext, useContext, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader2, X, Inbox as InboxIcon, Copy, Check } from 'lucide-react';
 import { avatarColor, initials } from '../lib/format.js';
@@ -364,34 +364,24 @@ export function Callout({ tone = 'brand', icon: Icon, title, children, className
   );
 }
 
-export function Logo({ className = 'size-8' }) {
-  const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+export function Logo({ className = 'size-8', ring = '#064e3b' }) {
   return (
     <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
-      <defs>
-        <linearGradient id={`t${id}`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#8ef0cc" />
-          <stop offset="1" stopColor="#2fc792" />
-        </linearGradient>
-        <linearGradient id={`h${id}`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#fff" stopOpacity=".7" />
-          <stop offset="1" stopColor="#fff" stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <rect x="2" y="2" width="60" height="60" rx="17" fill={`url(#t${id})`} />
-      <rect x="5" y="4" width="54" height="26" rx="14" fill={`url(#h${id})`} />
-      <g fill="#fff">
-        <rect x="27" y="10" width="11" height="8" rx="4" />
-        <path d="M29 17l-1 4 4-3z" />
-        <path d="M15 49H7l8-9z" />
-        <path d="M49 49h8l-8-9z" />
-        <rect x="14" y="29" width="6" height="21" rx="2" />
-        <rect x="44" y="29" width="6" height="21" rx="2" />
-      </g>
-      <g fill="none" stroke="#fff" strokeLinecap="round">
-        <path d="M19 38c6-9 20-9 26 0" strokeWidth="3.6" />
-        <path d="M19 46c6-7 20-7 26 0" strokeWidth="3.2" />
-        <path d="M26 35v8M32 33.5v8.5M38 35v8" strokeWidth="2.6" />
+      <circle cx="32" cy="32" r="29.6" fill="none" stroke={ring} strokeWidth="3.2" />
+      <circle cx="32" cy="32" r="24.6" fill="#064e3b" />
+      <g transform="translate(0 1.8)">
+        <g fill="#fff">
+          <rect x="27" y="12.6" width="10" height="7" rx="3.5" />
+          <path d="M29.3 19.2l-1.1 3.1 3.4-2.4z" />
+          <rect x="20" y="21.5" width="4" height="23.5" rx="1" />
+          <rect x="40" y="21.5" width="4" height="23.5" rx="1" />
+          <rect x="12.8" y="40" width="38.4" height="3.3" rx="1.65" />
+        </g>
+        <g fill="none" stroke="#fff" strokeLinecap="round">
+          <path d="M22 23.5Q32 41.5 42 23.5" strokeWidth="2.4" />
+          <path d="M22 23.5Q17.5 33 13.5 40M42 23.5Q46.5 33 50.5 40" strokeWidth="2" />
+          <path d="M27 30.2V40M32 32.5V40M37 30.2V40" strokeWidth="1.6" />
+        </g>
       </g>
     </svg>
   );

@@ -20,70 +20,49 @@ import {
   Flame,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
-import { useLoad, useLive, useToast, useAuth } from '../lib/app.jsx';
+import { useLoad, useLive, useToast, useAuth, access } from '../lib/app.jsx';
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Skeleton, Tabs, Callout, useConfirm, Spinner, cx } from '../components/ui.jsx';
 import { SESSION_STATUS, phonePretty, timeAgo, num } from '../lib/format.js';
 
 const WARMUP = [20, 40, 80, 160, 320, 640, 1000];
 
 function ConnectModal({ session, onClose }) {
-  const sid = session?.id || session?.sessionId;
   const [tab, setTab] = useState('qr');
-  const [qr, setQr] = useState({ qrCode: session?.qrCode || null, status: session?.status || 'connecting' });
+  const [qr, setQr] = useState({ qrCode: null, status: session?.status });
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
   useEffect(() => {
-    if (session) {
-      setQr({ qrCode: session.qrCode || null, status: session.status || 'connecting' });
-      setCode(null);
-    }
-  }, [session]);
-
-  useEffect(() => {
-    if (!sid) return;
+    if (!session) return;
     let stop = false;
     const poll = async () => {
       try {
-        const out = await api.get(`/api/numbers/${sid}/qr`);
-        if (!stop && out) {
-          setQr((prev) => ({
-            status: out.status || prev.status,
-            qrCode: out.qrCode !== undefined ? out.qrCode : prev.qrCode,
-          }));
-        }
+        const out = await api.get(`/api/numbers/${session.id}/qr`);
+        if (!stop) setQr(out);
       } catch {
         /* keep polling */
       }
     };
     poll();
-    const interval = qr.qrCode ? 2500 : 1000;
-    const t = setInterval(poll, interval);
+    const t = setInterval(poll, 3000);
     return () => {
       stop = true;
       clearInterval(t);
     };
-  }, [sid, qr.qrCode]);
+  }, [session]);
 
   useLive('session', (d) => {
-    if (d.sessionId === sid) {
-      setQr((q) => ({
-        ...q,
-        status: d.status || q.status,
-        qrCode: d.qrCode !== undefined ? d.qrCode : q.qrCode,
-      }));
-    }
+    if (d.sessionId === session?.id && d.status) setQr((q) => ({ ...q, status: d.status }));
   });
 
   const ready = qr.status === 'ready';
   const requestCode = async () => {
-    if (!sid) return;
     setBusy(true);
     try {
-      const out = await api.post(`/api/numbers/${sid}/pairing-code`, { phone });
-      setCode(out.pairingCode || out.code);
+      const out = await api.post(`/api/numbers/${session.id}/pairing-code`, { phone });
+      setCode(out.pairingCode);
     } catch (e) {
       toast(e.message, 'error');
     } finally {
@@ -116,7 +95,7 @@ function ConnectModal({ session, onClose }) {
                 ) : (
                   <div className="text-center">
                     <Spinner className="mx-auto" />
-                    <p className="mt-3 text-xs text-slate-500">{qr.status === 'authenticating' ? 'Linking… keep WhatsApp open' : 'Preparing QR code…'}</p>
+                    <p className="mt-3 text-xs text-slate-500">{qr.status === 'authenticating' || qr.status === 'connecting' ? 'Linking… keep WhatsApp open' : 'Preparing QR code…'}</p>
                   </div>
                 )}
               </div>
@@ -232,7 +211,7 @@ function NumberCard({ n, onAction, onQr, onEdit, isAdmin }) {
   const official = n.channel === 'meta';
   const day = n.warmupDay;
   const suggested = day ? WARMUP[Math.min(day, WARMUP.length) - 1] : null;
-  const needsQr = ['qr_ready', 'qr_pending', 'connecting', 'created', 'initializing', 'authenticating'].includes(n.status);
+  const needsQr = ['qr_ready', 'qr_pending', 'created', 'initializing', 'authenticating', 'connecting'].includes(n.status);
   return (
     <Card className="flex flex-col">
       <div className="flex items-start gap-4 p-5">
@@ -270,9 +249,9 @@ function NumberCard({ n, onAction, onQr, onEdit, isAdmin }) {
       {!official && isAdmin && (
         <div className="mt-auto flex flex-wrap gap-1.5 p-4">
           {needsQr && <Button size="sm" icon={QrCode} onClick={() => onQr(n)}>Show QR</Button>}
-          {['created', 'disconnected', 'failed', 'stopped', 'logged_out'].includes(n.status) && <Button size="sm" variant="soft" icon={Play} onClick={() => onAction(n, 'start')}>Start</Button>}
+          {['created', 'stopped', 'logged_out', 'disconnected', 'failed'].includes(n.status) && <Button size="sm" variant="soft" icon={Play} onClick={() => onAction(n, 'start')}>Start</Button>}
           {n.status === 'ready' && <Button size="sm" variant="secondary" icon={RefreshCcw} onClick={() => onAction(n, 'sync-chats')}>Sync chats</Button>}
-          {!['created', 'disconnected', 'stopped', 'logged_out'].includes(n.status) && <Button size="sm" variant="ghost" icon={Square} onClick={() => onAction(n, 'stop')}>Stop</Button>}
+          {!['created', 'stopped', 'logged_out', 'disconnected'].includes(n.status) && <Button size="sm" variant="ghost" icon={Square} onClick={() => onAction(n, 'stop')}>Stop</Button>}
           <Button size="sm" variant="ghost" icon={RotateCw} onClick={() => onAction(n, 'restart')}>Restart</Button>
           <Button size="sm" variant="ghost" icon={Settings2} onClick={() => onEdit(n)}>Settings</Button>
           {n.status === 'ready' && <Button size="sm" variant="ghost" icon={Unlink} onClick={() => onAction(n, 'logout')}>Unlink</Button>}
@@ -290,7 +269,7 @@ function NumberCard({ n, onAction, onQr, onEdit, isAdmin }) {
 
 export default function Numbers() {
   const { user } = useAuth();
-  const isAdmin = user?.role === 'admin';
+  const isAdmin = access(user).isAdmin && !user?.viewing;
   const { data, loading, reload } = useLoad(() => api.get('/api/numbers'), []);
   const [adding, setAdding] = useState(false);
   const [qrFor, setQrFor] = useState(null);
@@ -349,7 +328,7 @@ export default function Numbers() {
       )}
       <p className="mt-6 text-xs text-slate-400">Last checked {timeAgo(new Date().toISOString())}. Status updates live.</p>
 
-      <AddModal open={adding} onClose={() => setAdding(false)} onCreated={(s, label) => { const sid = s?.id || s?.sessionId; setAdding(false); setQrFor({ ...s, id: sid, sessionId: sid, label }); reload(); }} />
+      <AddModal open={adding} onClose={() => setAdding(false)} onCreated={(s, label) => { setAdding(false); setQrFor({ ...s, label }); reload(); }} />
       <ConnectModal session={qrFor} onClose={() => { setQrFor(null); reload(); }} />
       <EditModal number={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />
     </div>

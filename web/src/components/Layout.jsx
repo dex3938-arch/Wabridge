@@ -19,41 +19,49 @@ import {
   Moon,
   LogOut,
   Radio,
+  Building2,
+  Eye,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
-import { useAuth, useLive, useLiveStatus, useTheme, disconnectLive } from '../lib/app.jsx';
+import { useAuth, useLive, useLiveStatus, useTheme, disconnectLive, access } from '../lib/app.jsx';
 import { Avatar, Logo, cx } from './ui.jsx';
 
+// `show` decides who sees an item; the server enforces the same rules on every request.
+const admin = (a) => a.isAdmin;
 const NAV = [
+  {
+    title: 'Platform',
+    items: [{ to: '/platform', label: 'Super admin', icon: Building2, show: (a) => a.isSuperAdmin && !a.viewing }],
+  },
   {
     title: 'Workspace',
     items: [
-      { to: '/app', label: 'Overview', icon: LayoutDashboard, end: true },
+      { to: '/', label: 'Overview', icon: LayoutDashboard, end: true, show: (a) => !a.isAgent },
       { to: '/inbox', label: 'Inbox', icon: MessagesSquare, badge: 'unread' },
-      { to: '/contacts', label: 'Contacts', icon: Users },
-      { to: '/campaigns', label: 'Campaigns', icon: Megaphone },
+      { to: '/contacts', label: 'Contacts', icon: Users, show: admin },
+      { to: '/campaigns', label: 'Campaigns', icon: Megaphone, show: admin },
     ],
   },
   {
     title: 'Automate',
     items: [
-      { to: '/automations', label: 'Automations & AI', icon: Bot },
+      { to: '/automations', label: 'Automations & AI', icon: Bot, show: admin },
       { to: '/templates', label: 'Templates', icon: FileText },
     ],
   },
   {
     title: 'Connect',
     items: [
-      { to: '/numbers', label: 'WhatsApp numbers', icon: Smartphone, badge: 'numbers' },
-      { to: '/integrations', label: 'Integrations & API', icon: Plug, admin: true },
-      { to: '/explorer', label: 'Engine API explorer', icon: TerminalSquare, admin: true },
+      { to: '/numbers', label: 'WhatsApp numbers', icon: Smartphone, badge: 'numbers', show: admin },
+      { to: '/integrations', label: 'Integrations & API', icon: Plug, show: admin },
+      { to: '/explorer', label: 'API explorer', icon: TerminalSquare, show: (a) => a.isSuperAdmin && !a.viewing },
     ],
   },
   {
     title: 'Admin',
     items: [
-      { to: '/team', label: 'Team', icon: UserCog },
-      { to: '/activity', label: 'Activity log', icon: History },
+      { to: '/team', label: 'Team', icon: UserCog, show: admin },
+      { to: '/activity', label: 'Activity log', icon: History, show: admin },
       { to: '/settings', label: 'Settings', icon: Settings },
     ],
   },
@@ -85,14 +93,15 @@ function useBadges() {
 
 function Sidebar({ onNavigate, badges }) {
   const { user } = useAuth();
+  const a = access(user);
+  const groups = NAV.map((g) => ({ ...g, items: g.items.filter((i) => !i.show || i.show(a)) })).filter((g) => g.items.length);
   return (
     <nav className="flex h-full flex-col gap-6 overflow-y-auto px-3 py-5">
-      {NAV.map((group) => (
+      {groups.map((group) => (
         <div key={group.title}>
           <p className="mb-2 px-3 text-[10.5px] font-bold uppercase tracking-[0.16em] text-slate-500">{group.title}</p>
           <div className="space-y-0.5">
             {group.items
-              .filter((i) => !i.admin || user?.role === 'admin')
               .map((item) => (
                 <NavLink
                   key={item.to}
@@ -143,18 +152,24 @@ export default function Layout() {
     await api.post('/api/auth/logout').catch(() => {});
     disconnectLive();
     setUser(null);
-    window.location.href = '/';
+    navigate('/login');
   };
 
   const brand = (
     <div className="flex items-center gap-2.5 px-5 pt-5">
-      <Logo className="size-8.5" />
-      <div className="leading-tight">
+      <Logo className="size-8.5" ring="#34d399" />
+      <div className="min-w-0 leading-tight">
         <p className="text-[17px] font-extrabold tracking-tight text-white">WaBridge</p>
-        <p className="text-[11px] font-medium text-slate-400">WhatsApp workspace</p>
+        <p className="truncate text-[11px] font-medium text-slate-400">{user?.viewing?.name || user?.workspaceName || 'WhatsApp workspace'}</p>
       </div>
     </div>
   );
+
+  // Super admin looking at someone else's workspace: say so on every screen, with a way back.
+  const exitView = async () => {
+    await api.post('/api/platform/view/exit').catch(() => {});
+    window.location.href = '/platform';
+  };
 
   return (
     <div className="flex h-full">
@@ -169,7 +184,7 @@ export default function Layout() {
             <Avatar name={user?.name} size="sm" />
             <div className="min-w-0 flex-1">
               <p className="truncate text-[13px] font-semibold text-white">{user?.name}</p>
-              <p className="truncate text-[11px] capitalize text-slate-400">{user?.role}</p>
+              <p className="truncate text-[11px] capitalize text-slate-400">{user?.isSuperAdmin ? 'Super admin' : user?.role}</p>
             </div>
             <button onClick={logout} className="rounded-lg p-2 text-slate-400 hover:bg-white/5 hover:text-white" title="Sign out">
               <LogOut className="size-4" />
@@ -202,6 +217,13 @@ export default function Layout() {
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
+        {user?.viewing && (
+          <div className="flex shrink-0 flex-wrap items-center gap-3 bg-amber-100 px-4 py-2 text-sm text-amber-900 sm:px-6 dark:bg-amber-500/15 dark:text-amber-100">
+            <Eye className="size-4 shrink-0" />
+            <p className="min-w-0 flex-1"><b>{user.viewing.name}</b> · you are viewing this workspace as super admin. Read-only.</p>
+            <button onClick={exitView} className="rounded-lg bg-amber-900/10 px-3 py-1 text-xs font-bold hover:bg-amber-900/20 dark:bg-white/10 dark:hover:bg-white/20">Exit view</button>
+          </div>
+        )}
         <header className="flex h-15 shrink-0 items-center gap-3 border-b border-slate-200/80 bg-white/80 px-4 backdrop-blur sm:px-6 dark:border-ink-800 dark:bg-ink-950/80">
           <button onClick={() => setOpen(true)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden dark:hover:bg-ink-800" aria-label="Open menu">
             <Menu className="size-5" />

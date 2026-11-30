@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import { config, ROOT } from './config.js';
-import { logActivity } from './db.js';
-import { requireUser } from './auth.js';
+import { bootstrap, audit } from './platform.js';
+import { requireUser, requireSuperAdmin } from './auth.js';
+import { requireAdmin } from './access.js';
 import { sseHandler } from './services/events.js';
-import { MEDIA_DIR } from './services/media.js';
+import { serveMedia } from './services/media.js';
 import { startMonitor } from './services/monitor.js';
 import { startCampaignRunner } from './services/campaigns.js';
 import authRoutes from './routes/auth.js';
@@ -19,6 +20,10 @@ import hooksRoutes from './routes/hooks.js';
 import leadRoutes from './routes/leads.js';
 import { templates, automations, ai } from './routes/library.js';
 import { settings, engineRoutes, integrations, team, activity, explorer } from './routes/admin.js';
+import platformRoutes from './routes/platform.js';
+
+// Upgrade an older single-business install and make sure the super admin (SUPER_ADMIN_EMAIL) exists.
+const boot = bootstrap();
 
 const app = express();
 app.disable('x-powered-by');
@@ -40,29 +45,35 @@ app.get('/healthz', (req, res) => res.json({ ok: true, service: 'wabridge' }));
 
 app.use('/api/auth', authRoutes);
 app.use('/api/v1', publicRoutes);
+// Super admin portal (every workspace). Not tied to one workspace, so mounted before /api.
+app.use('/api/platform', requireSuperAdmin, platformRoutes);
 
+// Writes need the owner or an admin; reads are open to the whole team (templates in the composer).
+const adminForWrites = (req, res, next) => (['GET', 'HEAD'].includes(req.method) ? next() : requireAdmin(req, res, next));
+
+// Everything below runs inside the signed-in person's workspace (see auth.js → requireUser).
 const api = express.Router();
 api.use(requireUser);
 api.get('/events', sseHandler);
 api.use('/overview', overviewRoutes);
 api.use('/numbers', numbersRoutes);
 api.use('/conversations', inboxRoutes);
-api.use('/contacts', contactsRoutes);
-api.use('/campaigns', campaignsRoutes);
-api.use('/templates', templates);
-api.use('/automations', automations);
-api.use('/ai', ai);
-api.use('/settings', settings);
+api.use('/contacts', requireAdmin, contactsRoutes);
+api.use('/campaigns', requireAdmin, campaignsRoutes);
+api.use('/templates', adminForWrites, templates);
+api.use('/automations', requireAdmin, automations);
+api.use('/ai', requireAdmin, ai);
+api.use('/settings', requireAdmin, settings);
 api.use('/engine', engineRoutes);
 api.use('/integrations', integrations);
 api.use('/team', team);
-api.use('/activity', activity);
+api.use('/activity', requireAdmin, activity);
 api.use('/explorer', explorer);
 app.use('/api', api);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
-// Saved chat media (signed-in users only).
-app.use('/media', requireUser, express.static(MEDIA_DIR, { maxAge: '7d', fallthrough: false }));
+// Saved chat media: signed-in users, from their own workspace's folder only.
+app.use('/media', requireUser, serveMedia);
 
 // Marketing landing pages + built dashboard SPA.
 const bundle = path.join(ROOT, 'dist_bundle');
@@ -83,26 +94,34 @@ if (fs.existsSync(path.join(bundle, 'app.html'))) {
 app.use((err, req, res, _next) => {
   const status = err.status && err.status >= 400 && err.status < 600 ? err.status : 500;
   if (status >= 500 && status !== 503) console.error(err);
-  res.status(status).json({ error: err.message || 'Something went wrong', details: err.body || undefined });
+  res.status(status).json({ error: err.message || 'Something went wrong', code: err.code || undefined, details: err.body || undefined });
 });
 
 if (process.env.VERCEL !== '1') {
   app.listen(config.port, config.host, () => {
+    const externalEngine = Boolean(
+      process.env.ENGINE_URL ||
+      process.env.USE_EXTERNAL_ENGINE === 'true' ||
+      process.env.USE_EXTERNAL_ENGINE === '1' ||
+      process.env.USE_EXTERNAL_OPENWA === 'true' ||
+      process.env.USE_EXTERNAL_OPENWA === '1',
+    );
     console.log(`WaBridge running on http://localhost:${config.port}`);
-    if (process.env.USE_EXTERNAL_OPENWA === 'true' || process.env.USE_EXTERNAL_OPENWA === '1') {
-      console.log(`  engine: external OpenWA at ${config.openwaUrl} (key ${config.openwaKey ? 'set' : 'MISSING'})`);
+    if (externalEngine) {
+      console.log(`  engine: external at ${config.engineUrl} (key ${config.engineKey ? 'set' : 'MISSING'})`);
     } else {
-      console.log(`  engine: embedded Baileys (pure-JS in-process WhatsApp Web engine)`);
+      console.log('  engine: embedded Baileys (pure-JS in-process WhatsApp Web engine)');
       import('./services/baileys.js')
         .then((m) => m.initializeSessions?.())
         .catch((e) => console.warn('Failed to auto-initialize Baileys sessions:', e.message));
     }
-    console.log(`  engine → WaBridge events: ${config.publicUrl}/hooks/openwa`);
-    logActivity('system.start', 'WaBridge started');
+    console.log(`  engine → WaBridge events: ${config.engineCallbackUrl}/hooks/engine`);
+    if (boot.migrated) console.log(`  upgraded: existing data is now workspace ${boot.migrated}`);
+    console.log(`  super admin: ${boot.superAdmin ? boot.superAdmin.email : config.superAdmin.email ? 'NOT created (check SUPER_ADMIN_PASSWORD)' : 'first account to sign up'}`);
+    audit('system.start', 'WaBridge started');
     startMonitor();
     startCampaignRunner();
 
-    // Anti-sleep pinger for Render / free tier hosts
     const keepAliveUrl = process.env.RENDER_EXTERNAL_URL || process.env.KEEP_ALIVE_URL;
     if (keepAliveUrl) {
       const pingTarget = keepAliveUrl.replace(/\/+$/, '') + '/healthz';

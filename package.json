@@ -2,7 +2,7 @@
   "name": "wabridge",
   "version": "1.0.0",
   "private": true,
-  "description": "WaBridge \u2014 WhatsApp workspace (inbox, campaigns, automations, AI) on top of the embedded Baileys engine",
+  "description": "WaBridge — multi-workspace WhatsApp platform (team inbox, campaigns, automations, AI, super admin portal)",
   "type": "module",
   "engines": {
     "node": ">=22.5.0"
@@ -10,16 +10,19 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/build-all.mjs",
+    "build:web": "vite build --config web/vite.config.js",
     "start": "node --disable-warning=ExperimentalWarning server/index.js",
-    "check": "node scripts/smoke-test.mjs"
+    "check": "node scripts/smoke-test.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test \"server/tests/*.test.js\"",
+    "test:features": "node --disable-warning=ExperimentalWarning scripts/feature-test.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.1.0",
-    "express": "^5.3.0",
-    "@whiskeysockets/baileys": "^6.7.12",
-    "qrcode": "^1.5.4",
     "@hapi/boom": "^10.0.1",
-    "pino": "^9.6.0"
+    "@whiskeysockets/baileys": "^6.7.12",
+    "express": "^5.3.0",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@fontsource-variable/plus-jakarta-sans": "^5.3.0",

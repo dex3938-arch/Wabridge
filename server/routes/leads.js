@@ -3,6 +3,8 @@ import { get, run, parseJson, logActivity, nowIso } from '../db.js';
 import { emitOutbound } from '../services/outbound.js';
 import { upsertContact } from '../services/messaging.js';
 import { normalizePhone } from '../services/text.js';
+import { withWorkspace } from '../context.js';
+import { primaryWorkspaceId } from '../platform.js';
 
 // Public lead capture for your marketing website's contact form → WaBridge Contacts.
 // Disabled unless LEAD_FORM_ORIGINS lists the website origin(s), e.g. https://www.example.com
@@ -41,7 +43,14 @@ function cors(req, res) {
 
 r.options('/', (req, res) => (cors(req, res) ? res.sendStatus(204) : res.sendStatus(403)));
 
+// Leads from the website land in the platform owner's own workspace (LEAD_FORM_ORIGINS is a server setting).
 r.post('/', express.json({ limit: '10kb' }), (req, res) => {
+  const wsId = primaryWorkspaceId();
+  if (!wsId) return res.status(503).json({ error: 'Not set up yet.' });
+  return withWorkspace(wsId, () => handleLead(req, res));
+});
+
+function handleLead(req, res) {
   if (!cors(req, res)) return res.status(403).json({ error: 'This website is not allowed to send leads.' });
   if (!String(req.headers['content-type'] || '').includes('application/json')) return res.status(415).json({ error: 'JSON only.' });
   if (limited(req.ip)) return res.status(429).json({ error: 'Too many messages. Please try again later.' });
@@ -75,6 +84,6 @@ r.post('/', express.json({ limit: '10kb' }), (req, res) => {
   logActivity('lead.website', `New website enquiry from ${name} (${phone})${topic ? ` — ${topic}` : ''}`, { meta: { phone } });
   emitOutbound('lead.created', { name, phone, email, topic, message, page: String(b.page || '').slice(0, 200) });
   res.status(201).json({ ok: true, id: get('SELECT id FROM contacts WHERE phone = ?', phone)?.id });
-});
+}
 
 export default r;

@@ -4,6 +4,7 @@ services:
     runtime: node
     plan: free
     region: oregon
+    healthCheckPath: /healthz
     buildCommand: npm install && npm run build
     startCommand: npm start
     envVars:
@@ -11,3 +12,9 @@ services:
         value: 22.12.0
       - key: PORT
         value: 10000
+      - key: WABRIDGE_SECRET
+        generateValue: true
+      - key: COOKIE_SECURE
+        value: 'true'
+      - key: TZ
+        value: Asia/Kolkata

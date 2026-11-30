@@ -5,6 +5,21 @@ import { CheckCircle2, AlertTriangle, Info, X } from 'lucide-react';
 export const AuthContext = createContext({ user: null, setUser: () => {} });
 export const useAuth = () => useContext(AuthContext);
 
+// What the signed-in person may do (the server enforces the same rules).
+//   owner: everything and the only one who shares chats; admin: everything but sharing, and the
+//   inbox shows shared chats unless given "all chats"; agent: shared chats only.
+export function access(user) {
+  const viewing = Boolean(user?.viewing);
+  return {
+    isOwner: user?.role === 'owner' && !viewing,
+    isAdmin: viewing || user?.role === 'owner' || user?.role === 'admin',
+    isAgent: !viewing && user?.role === 'agent',
+    seesAll: viewing || user?.role === 'owner' || user?.chatScope === 'all',
+    isSuperAdmin: Boolean(user?.isSuperAdmin),
+    viewing,
+  };
+}
+
 // ---------------- toasts ----------------
 const ToastContext = createContext(() => {});
 export const useToast = () => useContext(ToastContext);
@@ -67,7 +82,7 @@ function openSource() {
   source.onopen = () => setStatus('live');
   source.addEventListener('hello', () => setStatus('live'));
   source.onerror = () => setStatus('reconnecting');
-  for (const name of ['message', 'message.status', 'conversation', 'session', 'campaign', 'engine']) {
+  for (const name of ['message', 'message.status', 'conversation', 'conversation.deleted', 'draft', 'access', 'session', 'campaign', 'engine']) {
     source.addEventListener(name, (e) => {
       let data = null;
       try {

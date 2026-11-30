@@ -3,6 +3,8 @@ import path from 'node:path';
 import pino from 'pino';
 import { DATA_DIR } from '../config.js';
 import { all, get, run, nowIso } from '../db.js';
+import { withWorkspace, currentWorkspaceId } from '../context.js';
+import { sessionWorkspace, getWorkspace, forEachWorkspace } from '../platform.js';
 import { broadcast } from './events.js';
 import { emitOutbound } from './outbound.js';
 import { upsertConversation, upsertContact, recordMessage, setMessageStatusByWaId } from './messaging.js';
@@ -22,6 +24,16 @@ const logger = pino({ level: 'silent' });
 
 // Active in-memory session instances: Map<sessionId, SessionObject>
 export const activeSessions = new Map();
+
+function inSessionWs(sessionId, fn) {
+  const wsId = sessionWorkspace(sessionId);
+  if (!wsId) {
+    if (currentWorkspaceId()) return fn();
+    return undefined;
+  }
+  if (getWorkspace(wsId)?.status === 'suspended') return undefined;
+  return withWorkspace(wsId, fn);
+}
 
 // Helper to get data directory for sessions
 export function getSessionDir(sessionId) {
@@ -95,11 +107,13 @@ export async function startSession(sessionId) {
         });
         session.qrCode = qrDataUrl;
         session.status = 'qr_pending';
-        broadcast('session', {
-          sessionId,
-          event: 'connection.update',
-          status: 'qr_pending',
-          qrCode: qrDataUrl,
+        inSessionWs(sessionId, () => {
+          broadcast('session', {
+            sessionId,
+            event: 'connection.update',
+            status: 'qr_pending',
+            qrCode: qrDataUrl,
+          });
         });
       } catch (e) {
         console.warn(`[Baileys:${sessionId}] QR generation failed:`, e.message);
@@ -117,20 +131,21 @@ export async function startSession(sessionId) {
         session.pushName = sock.user.name || null;
       }
 
-      run(
-        'UPDATE numbers SET warmup_started_at = COALESCE(warmup_started_at, ?) WHERE session_id = ?',
-        session.connectedAt,
-        sessionId,
-      );
-
-      broadcast('session', {
-        sessionId,
-        event: 'connection.update',
-        status: 'ready',
-        phone: session.phone,
-        pushName: session.pushName,
+      inSessionWs(sessionId, () => {
+        run(
+          'UPDATE numbers SET warmup_started_at = COALESCE(warmup_started_at, ?) WHERE session_id = ?',
+          session.connectedAt,
+          sessionId,
+        );
+        broadcast('session', {
+          sessionId,
+          event: 'connection.update',
+          status: 'ready',
+          phone: session.phone,
+          pushName: session.pushName,
+        });
+        emitOutbound('session.status', { sessionId, status: 'ready', phone: session.phone });
       });
-      emitOutbound('session.status', { sessionId, status: 'ready', phone: session.phone });
     }
 
     if (connection === 'close') {
@@ -140,12 +155,16 @@ export async function startSession(sessionId) {
       if (loggedOut) {
         session.status = 'logged_out';
         session.qrCode = null;
-        broadcast('session', { sessionId, event: 'connection.update', status: 'logged_out' });
-        emitOutbound('session.status', { sessionId, status: 'logged_out' });
+        inSessionWs(sessionId, () => {
+          broadcast('session', { sessionId, event: 'connection.update', status: 'logged_out' });
+          emitOutbound('session.status', { sessionId, status: 'logged_out' });
+        });
         await cleanupSession(sessionId);
       } else {
         session.status = 'disconnected';
-        broadcast('session', { sessionId, event: 'connection.update', status: 'disconnected' });
+        inSessionWs(sessionId, () => {
+          broadcast('session', { sessionId, event: 'connection.update', status: 'disconnected' });
+        });
         // Attempt reconnect after brief delay if session still exists
         setTimeout(() => {
           if (activeSessions.has(sessionId)) {
@@ -163,7 +182,7 @@ export async function startSession(sessionId) {
     if (type !== 'notify' || !Array.isArray(messages)) return;
     for (const msg of messages) {
       try {
-        await processInboundMessage(sock, sessionId, msg);
+        await inSessionWs(sessionId, () => processInboundMessage(sock, sessionId, msg));
       } catch (err) {
         console.warn(`[Baileys:${sessionId}] Error processing message:`, err);
       }
@@ -173,13 +192,15 @@ export async function startSession(sessionId) {
   // Message status updates
   sock.ev.on('message.update', async (updates) => {
     if (!Array.isArray(updates)) return;
-    for (const { key, update } of updates) {
-      if (key?.id && update?.status) {
-        try {
-          setMessageStatusByWaId(key.id, mapBaileysStatus(update.status));
-        } catch {}
+    inSessionWs(sessionId, () => {
+      for (const { key, update } of updates) {
+        if (key?.id && update?.status) {
+          try {
+            setMessageStatusByWaId(key.id, mapBaileysStatus(update.status));
+          } catch {}
+        }
       }
-    }
+    });
   });
 
   return { id: sessionId, sessionId, status: sessionObj.status, qrCode: sessionObj.qrCode };
@@ -225,7 +246,7 @@ async function processInboundMessage(sock, sessionId, msg) {
   const phone = isGroup ? null : (senderPhone || phoneFromChatId(chatId));
 
   const conv = upsertConversation({
-    channel: 'baileys',
+    channel: 'whatsapp',
     sessionId,
     chatId,
     name: pushName || (isGroup ? 'WhatsApp Group' : phone),
@@ -406,7 +427,9 @@ export async function stopSession(sessionId) {
       } catch {}
     }
     activeSessions.delete(sessionId);
-    broadcast('session', { sessionId, event: 'connection.update', status: 'stopped' });
+    inSessionWs(sessionId, () => {
+      broadcast('session', { sessionId, event: 'connection.update', status: 'stopped' });
+    });
   }
   return { id: sessionId, sessionId, status: 'stopped' };
 }
@@ -414,7 +437,9 @@ export async function stopSession(sessionId) {
 // Logout session
 export async function logoutSession(sessionId) {
   await cleanupSession(sessionId);
-  broadcast('session', { sessionId, event: 'connection.update', status: 'logged_out' });
+  inSessionWs(sessionId, () => {
+    broadcast('session', { sessionId, event: 'connection.update', status: 'logged_out' });
+  });
   return { id: sessionId, sessionId, status: 'logged_out' };
 }
 
@@ -429,7 +454,7 @@ export async function deleteSession(sessionId) {
 export async function getQr(sessionId, maxWaitMs = 5000) {
   let session = activeSessions.get(sessionId);
   if (!session) {
-    const row = get('SELECT * FROM numbers WHERE session_id = ?', sessionId);
+    const row = inSessionWs(sessionId, () => get('SELECT * FROM numbers WHERE session_id = ?', sessionId));
     if (row) {
       await startSession(sessionId);
       session = activeSessions.get(sessionId);
@@ -472,7 +497,7 @@ export async function sendMessageBaileys(sessionId, chatId, options = {}) {
   const session = activeSessions.get(sessionId);
   if (!session?.sock) throw new Error(`Session ${sessionId} is not connected`);
 
-  const jid = chatId.includes('@') ? chatId : `${chatId}@s.whatsapp.net`;
+  const jid = cleanChatId(chatId);
   let messagePayload = {};
 
   if (options.text) {
@@ -544,7 +569,7 @@ export async function sendMessageBaileys(sessionId, chatId, options = {}) {
 export async function typing(sessionId, chatId, state = 'typing') {
   const session = activeSessions.get(sessionId);
   if (!session?.sock) return { ok: false };
-  const jid = chatId.includes('@') ? chatId : `${chatId}@s.whatsapp.net`;
+  const jid = cleanChatId(chatId);
   try {
     await session.sock.sendPresenceUpdate(state, jid);
     return { ok: true };
@@ -557,7 +582,7 @@ export async function typing(sessionId, chatId, state = 'typing') {
 export async function markRead(sessionId, chatId) {
   const session = activeSessions.get(sessionId);
   if (!session?.sock) return { ok: false };
-  const jid = chatId.includes('@') ? chatId : `${chatId}@s.whatsapp.net`;
+  const jid = cleanChatId(chatId);
   try {
     await session.sock.readMessages([{ remoteJid: jid, id: '', fromMe: false }]);
     return { ok: true };
@@ -632,22 +657,23 @@ export async function setProxy(sessionId, proxyUrl) {
   return { sessionId, proxyUrl: proxyUrl || null };
 }
 
-// Auto-restore stored sessions on server boot
+// Auto-restore stored sessions on server boot across all active workspaces
 export async function initializeSessions() {
   try {
-    const sessions = all('SELECT session_id, label FROM numbers');
-    for (const { session_id, label } of sessions) {
-      if (!session_id || session_id === 'meta-cloud') continue;
-      const sDir = getSessionDir(session_id);
-      if (fs.existsSync(sDir) && fs.readdirSync(sDir).length > 0) {
-        try {
+    forEachWorkspace((ws) => {
+      if (ws.status === 'suspended') return;
+      const sessions = all('SELECT session_id, label FROM numbers');
+      for (const { session_id, label } of sessions) {
+        if (!session_id || session_id === 'meta-cloud') continue;
+        const sDir = getSessionDir(session_id);
+        if (fs.existsSync(sDir) && fs.readdirSync(sDir).length > 0) {
           console.log(`[Baileys] Restoring session "${label || session_id}" (${session_id})...`);
-          await startSession(session_id);
-        } catch (error) {
-          console.warn(`[Baileys] Failed to restore session ${session_id}:`, error.message);
+          startSession(session_id).catch((error) => {
+            console.warn(`[Baileys] Failed to restore session ${session_id}:`, error.message);
+          });
         }
       }
-    }
+    });
   } catch (error) {
     console.warn('[Baileys] Error in initializeSessions:', error.message);
   }

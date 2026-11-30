@@ -1,7 +1,9 @@
 // WaBridge end-to-end smoke test (no phone needed).
 //   npm run check            (server must be running; uses WB_EMAIL / WB_PASSWORD from the environment)
-// It signs a fake "message.received" engine event exactly like OpenWA does, then checks that the
-// inbox, contacts, automations, campaigns and the public API all react correctly.
+// It signs a fake "message.received" engine event exactly like the WhatsApp engine does, then checks
+// that the inbox, contacts, automations, campaigns and the public API all react correctly.
+// Sign in as the super admin: the test borrows a throw-away number id for your workspace, so nothing
+// is ever sent to a real WhatsApp contact, and removes it again at the end.
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,7 +63,12 @@ ok('engine reachable from WaBridge', engineInfo.data?.online === true, engineInf
 
 const numbers = await call('GET', '/api/numbers');
 ok('numbers endpoint', numbers.status === 200);
-const sessionId = numbers.data?.numbers?.find((n) => n.channel !== 'meta')?.id || 'smoke-session';
+const me = (await call('GET', '/api/auth/me')).data?.user;
+ok('signed in as the super admin', Boolean(me?.isSuperAdmin), 'run this with the SUPER_ADMIN_EMAIL login');
+if (!me?.isSuperAdmin) process.exit(1);
+const sessionId = `w${me.workspaceId}-smoke-test`;
+const borrow = await call('PATCH', `/api/platform/numbers/${sessionId}`, { workspaceId: me.workspaceId });
+ok('test number assigned to your workspace', borrow.status === 200, JSON.stringify(borrow.data));
 
 // Welcome rule so we can watch the automation engine react.
 const rules = await call('GET', '/api/automations');
@@ -72,8 +79,8 @@ if (!rule) {
 ok('automation rule ready', Boolean(rule?.id));
 
 // ---- signed engine event ----
-const db = new DatabaseSync(path.join(path.resolve(ROOT, process.env.DATA_DIR || 'data'), 'wabridge.sqlite'), { readOnly: true });
-const secret = JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'engine'").get()?.value || '{}').webhookSecret;
+const db = new DatabaseSync(path.join(path.resolve(ROOT, process.env.DATA_DIR || 'data'), 'platform.sqlite'), { readOnly: true });
+const secret = JSON.parse(db.prepare("SELECT value FROM platform_settings WHERE key = 'engineWebhookSecret'").get()?.value || 'null');
 ok('engine webhook secret exists', Boolean(secret));
 
 const phone = `9199999${String(Date.now()).slice(-5)}`;
@@ -99,13 +106,14 @@ const event = {
   },
 };
 const raw = JSON.stringify(event);
+const SIG = 'X-OpenWA-Signature'; // header name the engine signs its events with
 const sig = `sha256=${crypto.createHmac('sha256', secret || 'x').update(raw).digest('hex')}`;
 
-const bad = await call('POST', '/hooks/openwa', raw, { 'X-OpenWA-Signature': 'sha256=deadbeef' });
+const bad = await call('POST', '/hooks/engine', raw, { [SIG]: 'sha256=deadbeef' });
 ok('unsigned/forged event rejected (401)', bad.status === 401);
-const good = await call('POST', '/hooks/openwa', raw, { 'X-OpenWA-Signature': sig });
+const good = await call('POST', '/hooks/engine', raw, { [SIG]: sig });
 ok('signed engine event accepted', good.status === 200);
-const dup = await call('POST', '/hooks/openwa', raw, { 'X-OpenWA-Signature': sig });
+const dup = await call('POST', '/hooks/engine', raw, { [SIG]: sig });
 ok('duplicate delivery accepted (deduplicated)', dup.status === 200);
 
 await sleep(1200);
@@ -164,6 +172,7 @@ ok('engine passthrough (/api/v1/engine/health)', engineThrough.status === 200 &&
 const keys = await call('GET', '/api/integrations/api-keys');
 for (const k of keys.data.keys.filter((x) => x.name === 'Smoke test' && !x.revoked)) await call('POST', `/api/integrations/api-keys/${k.id}/revoke`);
 await call('DELETE', `/api/automations/${rule.id}`);
+await call('PATCH', `/api/platform/numbers/${sessionId}`, { workspaceId: null });
 
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed ? 1 : 0);

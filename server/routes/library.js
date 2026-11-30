@@ -110,14 +110,14 @@ automations.post('/simulate', async (req, res) => {
     if (hit) {
       const reply =
         rule.reply_type === 'ai'
-          ? await generateReply({ messages: [{ role: 'user', content: text }] }).catch((e) => `⚠️ ${e.message}`)
+          ? await generateReply({ messages: [{ role: 'user', content: text }] }).then((a) => a?.reply || '', (e) => `⚠️ ${e.message}`)
           : personalise(rule.reply_body, { name: 'Priya Sharma', phone: '919800000000' });
       return res.json({ matched: rule, reply });
     }
   }
   const ai = aiConfig();
   if (ai.enabled && ai.apiKey) {
-    const reply = await generateReply({ messages: [{ role: 'user', content: text }] }).catch((e) => `⚠️ ${e.message}`);
+    const reply = await generateReply({ messages: [{ role: 'user', content: text }] }).then((a) => a?.reply || '', (e) => `⚠️ ${e.message}`);
     return res.json({ matched: { name: 'AI assistant (fallback)' }, reply });
   }
   res.json({ matched: null, reply: null });
@@ -128,9 +128,17 @@ ai.post('/test', async (req, res) => {
   const text = String(req.body?.text || '').trim();
   if (!text) throw bad('Type a customer message to test.');
   const overrides = {};
-  for (const k of ['provider', 'apiKey', 'persona', 'knowledge', 'model', 'effort']) {
+  for (const k of ['provider', 'persona', 'knowledge', 'model', 'effort']) {
     if (req.body?.overrides?.[k]) overrides[k] = req.body.overrides[k];
   }
-  const reply = await generateReply({ messages: [{ role: 'user', content: text }], overrides });
-  res.json({ reply: reply || '(no reply)' });
+  const rawKey = req.body?.overrides?.apiKey;
+  if (typeof rawKey === 'string' && rawKey.trim() && !rawKey.trim().startsWith('••••')) {
+    overrides.apiKey = rawKey.trim();
+  }
+  const answer = await generateReply({ messages: [{ role: 'user', content: text }], overrides });
+  res.json({
+    reply: answer?.reply || '(no reply — a person would take this chat)',
+    needsHuman: Boolean(answer?.needs_human),
+    confidence: answer?.confidence || null,
+  });
 });

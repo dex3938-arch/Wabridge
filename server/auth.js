@@ -1,23 +1,15 @@
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import { get, run, nowIso } from './db.js';
+import { context } from './context.js';
+import { pget, getWorkspace, touchLogin, apiKeyWorkspace, primaryWorkspaceId } from './platform.js';
+import { apiActor } from './access.js';
+
+export { hashPassword, verifyPassword } from './passwords.js';
+export { requireAdmin, requireOwner } from './access.js';
 
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const COOKIE = 'wb_session';
-
-// ---------- passwords (scrypt, no native deps) ----------
-export function hashPassword(password) {
-  const salt = crypto.randomBytes(16);
-  const hash = crypto.scryptSync(password, salt, 64);
-  return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
-}
-export function verifyPassword(password, stored) {
-  const [algo, saltHex, hashHex] = String(stored).split('$');
-  if (algo !== 'scrypt' || !saltHex || !hashHex) return false;
-  const expected = Buffer.from(hashHex, 'hex');
-  const actual = crypto.scryptSync(password, Buffer.from(saltHex, 'hex'), expected.length);
-  return crypto.timingSafeEqual(actual, expected);
-}
 
 // ---------- signed session tokens ----------
 const b64 = (buf) => Buffer.from(buf).toString('base64url');
@@ -42,31 +34,16 @@ function unsign(token) {
   }
 }
 
-export function issueSession(res, user) {
-  const token = sign({
-    uid: user.id,
-    name: user.name,
-    email: user.email,
-    role: user.role,
-    exp: Date.now() + TOKEN_TTL_MS,
-  });
-  const parts = [
-    `${COOKIE}=${token}`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Lax',
-    `Max-Age=${Math.floor(TOKEN_TTL_MS / 1000)}`,
-  ];
-  if (config.cookieSecure || process.env.VERCEL === '1') parts.push('Secure');
+/** `view` is a workspace id the super admin is looking at (read-only). */
+export function issueSession(res, user, { view = null } = {}) {
+  const token = sign({ uid: user.id, view: view || undefined, exp: Date.now() + TOKEN_TTL_MS });
+  const parts = [`${COOKIE}=${token}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${Math.floor(TOKEN_TTL_MS / 1000)}`];
+  if (config.cookieSecure) parts.push('Secure');
   res.setHeader('Set-Cookie', parts.join('; '));
-  try {
-    run('UPDATE users SET last_login = ? WHERE id = ?', nowIso(), user.id);
-  } catch {}
+  if (!view) touchLogin(user.id);
 }
 export function clearSession(res) {
-  const parts = [`${COOKIE}=`, 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
-  if (config.cookieSecure || process.env.VERCEL === '1') parts.push('Secure');
-  res.setHeader('Set-Cookie', parts.join('; '));
+  res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.cookieSecure ? '; Secure' : ''}`);
 }
 
 function readCookie(req, name) {
@@ -78,27 +55,60 @@ function readCookie(req, name) {
   return null;
 }
 
+/** The signed-in person, with their workspace and (for the super admin) the workspace being viewed. */
 export function currentUser(req) {
   const payload = unsign(readCookie(req, COOKIE));
   if (!payload) return null;
-  try {
-    const user = get('SELECT id, name, email, role, active FROM users WHERE id = ?', payload.uid);
-    if (user && user.active) return user;
-  } catch {}
-  if (payload.uid && payload.email) {
-    return { id: payload.uid, name: payload.name || 'Admin', email: payload.email, role: payload.role || 'admin', active: 1 };
-  }
-  return null;
+  const acc = pget(
+    `SELECT a.*, w.name AS workspace_name, w.status AS workspace_status
+       FROM accounts a JOIN workspaces w ON w.id = a.workspace_id WHERE a.id = ?`,
+    payload.uid,
+  );
+  if (!acc || !acc.active) return null;
+  const superAdmin = Boolean(acc.is_super_admin);
+  const viewed = superAdmin && payload.view && Number(payload.view) !== acc.workspace_id ? getWorkspace(payload.view) : null;
+  return {
+    id: acc.id,
+    name: acc.name,
+    email: acc.email,
+    role: acc.role,
+    chatScope: acc.role === 'owner' ? 'all' : acc.chat_scope,
+    workspaceId: acc.workspace_id,
+    workspaceName: acc.workspace_name,
+    workspaceStatus: acc.workspace_status,
+    isSuperAdmin: superAdmin,
+    viewing: viewed ? { id: viewed.id, name: viewed.name, status: viewed.status } : null,
+  };
 }
 
+/**
+ * Signed-in dashboard requests. Runs the rest of the request inside the user's workspace (or the one
+ * the super admin is viewing, read-only). Workspaces waiting for approval or suspended get a 403.
+ */
 export function requireUser(req, res, next) {
   const user = currentUser(req);
   if (!user) return res.status(401).json({ error: 'Please sign in.' });
   req.user = user;
-  next();
+  if (!user.viewing && user.workspaceStatus !== 'active') {
+    const pending = user.workspaceStatus === 'pending';
+    return res.status(403).json({
+      error: pending ? 'Your workspace is waiting for approval.' : 'This workspace is suspended. Contact the platform administrator.',
+      code: pending ? 'WORKSPACE_PENDING' : 'WORKSPACE_SUSPENDED',
+    });
+  }
+  if (user.viewing && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+    return res.status(403).json({ error: 'You are viewing this workspace as super admin (read-only).', code: 'READ_ONLY_VIEW' });
+  }
+  const wsId = user.viewing?.id ?? user.workspaceId;
+  req.wsId = wsId;
+  context.run({ wsId, user }, next);
 }
-export function requireAdmin(req, res, next) {
-  if (req.user?.role !== 'admin') return res.status(403).json({ error: 'Admins only.' });
+
+export function requireSuperAdmin(req, res, next) {
+  const user = currentUser(req);
+  if (!user) return res.status(401).json({ error: 'Please sign in.' });
+  if (!user.isSuperAdmin) return res.status(403).json({ error: 'Super admin only.', code: 'FORBIDDEN' });
+  req.user = user;
   next();
 }
 
@@ -110,15 +120,22 @@ export function createApiKey() {
   return { key, prefix: key.slice(0, 14), hash: hashKey(key) };
 }
 
+/** X-WaBridge-Key → the workspace the key belongs to. The request then runs inside that workspace. */
 export function requireApiKey(req, res, next) {
-  const raw =
-    req.headers['x-wabridge-key'] ||
-    (req.headers.authorization || '').replace(/^Bearer\s+/i, '') ||
-    '';
+  const raw = req.headers['x-wabridge-key'] || (req.headers.authorization || '').replace(/^Bearer\s+/i, '') || '';
   if (!raw) return res.status(401).json({ error: 'Missing X-WaBridge-Key header.' });
-  const row = get('SELECT id, name, scope, revoked FROM api_keys WHERE key_hash = ?', hashKey(String(raw)));
-  if (!row || row.revoked) return res.status(401).json({ error: 'Invalid or revoked API key.' });
-  run('UPDATE api_keys SET last_used_at = ? WHERE id = ?', nowIso(), row.id);
-  req.apiKey = row;
-  next();
+  const hash = hashKey(String(raw));
+  const wsId = apiKeyWorkspace(hash) ?? primaryWorkspaceId();
+  const ws = wsId ? getWorkspace(wsId) : null;
+  if (!ws) return res.status(401).json({ error: 'Invalid or revoked API key.' });
+  if (ws.status !== 'active') return res.status(403).json({ error: 'This workspace is not active.', code: 'WORKSPACE_INACTIVE' });
+  context.run({ wsId: ws.id, user: { ...apiActor, id: null } }, () => {
+    const row = get('SELECT id, name, scope, revoked FROM api_keys WHERE key_hash = ?', hash);
+    if (!row || row.revoked) return res.status(401).json({ error: 'Invalid or revoked API key.' });
+    run('UPDATE api_keys SET last_used_at = ? WHERE id = ?', nowIso(), row.id);
+    req.apiKey = row;
+    req.user = { ...apiActor, id: null };
+    req.wsId = ws.id;
+    next();
+  });
 }

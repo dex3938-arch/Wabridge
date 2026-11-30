@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Webhook, KeyRound, BadgeCheck, Plus, Trash2, Send, Check, ShieldCheck, ExternalLink, RefreshCw, AlertTriangle } from 'lucide-react';
 import { api } from '../lib/api.js';
-import { useLoad, useToast } from '../lib/app.jsx';
+import { useLoad, useToast, useAuth, access } from '../lib/app.jsx';
 import { Badge, Button, Card, CardHeader, Code, CopyButton, EmptyState, Field, Input, Modal, PageHeader, Tabs, Toggle, useConfirm, Spinner, Callout, cx } from '../components/ui.jsx';
 import { timeAgo } from '../lib/format.js';
 
@@ -153,7 +153,7 @@ function ApiTab() {
   -H "X-WaBridge-Key: wb_live_…" -H "Content-Type: application/json" \\
   -d '{"phone":"919876543210","name":"Priya","tags":["website-lead"],"optedIn":true}'`],
             ['List numbers', `curl ${base}/api/v1/numbers -H "X-WaBridge-Key: wb_live_…"`],
-            ['Any engine endpoint (WhatsApp Engine API)', `# /api/v1/engine/<path> → engine /api/<path>
+            ['Engine endpoints for your own numbers', `# /api/v1/engine/sessions/<numberId>/<path> → engine /api/sessions/<numberId>/<path>
 curl ${base}/api/v1/engine/sessions -H "X-WaBridge-Key: wb_live_…"`],
           ].map(([t, c]) => (
             <div key={t}>
@@ -273,12 +273,20 @@ function MetaTab() {
 export default function Integrations() {
   const [params, setParams] = useSearchParams();
   const tab = params.get('tab') || 'webhooks';
+  const { user } = useAuth();
+  // Webhooks and API keys can read every chat, so people who only see shared chats can't manage them.
+  const { seesAll } = access(user);
+  const lockedNote = (
+    <Callout tone="amber" icon={ShieldCheck} className="max-w-3xl">
+      Webhooks and API keys can read <b>every</b> chat, so only the owner, or an admin who sees all chats, can manage them. Ask the owner if you need one.
+    </Callout>
+  );
   return (
     <div>
       <PageHeader eyebrow="Connect" title="Integrations & API" description="Connect WaBridge to your other tools, or to Meta's official Cloud API." />
       <Tabs className="mb-6" value={tab} onChange={(v) => setParams({ tab: v })} tabs={[{ value: 'webhooks', label: 'Webhooks', icon: Webhook }, { value: 'api', label: 'API keys', icon: KeyRound }, { value: 'meta', label: 'Official API (Meta)', icon: BadgeCheck }]} />
-      {tab === 'webhooks' && <WebhooksTab />}
-      {tab === 'api' && <ApiTab />}
+      {tab === 'webhooks' && (seesAll ? <WebhooksTab /> : lockedNote)}
+      {tab === 'api' && (seesAll ? <ApiTab /> : lockedNote)}
       {tab === 'meta' && <MetaTab />}
     </div>
   );

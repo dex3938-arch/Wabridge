@@ -158,26 +158,13 @@ ol {
   margin-inline: auto;
 }
 .eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.38rem 0.85rem;
-  margin-bottom: 1.1rem;
-  border-radius: 999px;
-  font-size: 0.8rem;
+  display: block;
+  margin-bottom: 0.85rem;
+  font-size: 0.78rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
   color: var(--brand-deep);
-  background: rgb(255 255 255 / 0.7);
-  border: 1px solid var(--glass-line);
-  box-shadow: 0 2px 10px -4px rgb(6 78 59 / 0.18);
-}
-.eyebrow .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--brand-2);
-  box-shadow: 0 0 0 4px rgb(16 185 129 / 0.2);
 }
 .grad {
   background: linear-gradient(100deg, var(--brand-deep), var(--brand-2) 55%, var(--brand-3));
@@ -277,18 +264,17 @@ ol {
   align-items: center;
   gap: 0.6rem;
   text-decoration: none;
-  color: var(--ink);
+  color: #064e3b;
   font-weight: 800;
-  font-size: 1.28rem;
-  letter-spacing: -0.03em;
+  font-size: 1.32rem;
+  letter-spacing: -0.035em;
 }
 .brand img {
-  width: 44px;
-  height: 44px;
-  filter: drop-shadow(0 4px 8px rgb(6 78 59 / 0.25));
+  width: 42px;
+  height: 42px;
 }
 .brand:hover {
-  color: var(--ink);
+  color: #064e3b;
 }
 .nav-links {
   display: none;
@@ -1233,5 +1219,30 @@ pre.code {
   }
   .table-wrap {
     padding: 0.2rem;
+  }
+}
+.gh-link {
+  display: none;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border-radius: 13px;
+  color: var(--ink);
+  background: rgb(255 255 255 / 0.72);
+  border: 1px solid var(--glass-line);
+  margin-left: auto;
+}
+.gh-link:hover {
+  color: var(--brand-deep);
+  background: #fff;
+}
+.gh-link svg {
+  width: 20px;
+  height: 20px;
+}
+@media (min-width: 960px) {
+  .gh-link {
+    display: grid;
+    margin-left: 0;
   }
 }

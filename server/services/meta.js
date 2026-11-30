@@ -1,13 +1,17 @@
 import crypto from 'node:crypto';
 import { getSettings } from '../db.js';
 import { config } from '../config.js';
+import { currentWorkspaceId } from '../context.js';
+import { primaryWorkspaceId } from '../platform.js';
 
 // Optional official channel: Meta WhatsApp Cloud API. Credentials come from Settings → Official API
 // (stored in the local database) and fall back to META_* environment variables.
 
 export function metaConfig() {
   const s = getSettings('meta');
-  const pick = (k) => s[k] || config.meta[k] || '';
+  // META_* server variables belong to the platform owner's own workspace, never to other workspaces.
+  const own = currentWorkspaceId() === primaryWorkspaceId();
+  const pick = (k) => s[k] || (own ? config.meta[k] : '') || '';
   return {
     enabled: Boolean(s.enabled),
     phoneNumberId: pick('phoneNumberId'),

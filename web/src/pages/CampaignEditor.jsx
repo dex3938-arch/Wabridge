@@ -55,7 +55,7 @@ export default function CampaignEditor() {
   useEffect(() => {
     api.get('/api/numbers').then((d) => {
       setNumbers(d.numbers);
-      setForm((f) => (f.sessionId ? f : { ...f, sessionId: d.numbers.find((n) => n.channel !== 'meta' && n.status === 'ready')?.id || '' }));
+      setForm((f) => (f.sessionId ? f : { ...f, sessionId: d.numbers.find((n) => n.channel === 'whatsapp' && n.status === 'ready')?.id || '' }));
     });
     api.get('/api/contacts/tags').then((d) => setTags(d.tags));
     api.get('/api/templates').then((d) => setTemplates(d.templates));
@@ -116,9 +116,9 @@ export default function CampaignEditor() {
 
   const next = async () => {
     if (step === 0 && !form.name.trim()) return toast('Give the campaign a name.', 'error');
-    if (step === 0 && form.channel !== 'meta' && !form.sessionId) return toast('Choose the number to send from.', 'error');
+    if (step === 0 && form.channel === 'whatsapp' && !form.sessionId) return toast('Choose the number to send from.', 'error');
     if (step === 1 && !preview?.willSend) return toast('The audience is empty — pick tags, all contacts, or paste numbers.', 'error');
-    if (step === 2 && form.channel !== 'meta' && !form.body.trim()) return toast('Write your message.', 'error');
+    if (step === 2 && form.channel === 'whatsapp' && !form.body.trim()) return toast('Write your message.', 'error');
     if (step === 2 && form.channel === 'meta' && !form.metaTemplate.name) return toast('Choose an approved template.', 'error');
     try {
       await save(true);
@@ -200,7 +200,7 @@ export default function CampaignEditor() {
                   { v: 'meta', icon: BadgeCheck, t: 'Official Cloud API (Meta)', d: metaEnabled ? 'Approved templates only. Safest for large marketing sends.' : 'Set up in Integrations → Official API first.', disabled: !metaEnabled },
                 ].map((o) => (
                   <button key={o.v} disabled={o.disabled} onClick={() => set({ channel: o.v })}
-                    className={cx('rounded-2xl border-2 p-4 text-left transition disabled:cursor-not-allowed disabled:opacity-50', (o.v === 'meta' ? form.channel === 'meta' : form.channel !== 'meta') ? 'border-brand-500 bg-brand-50/60 dark:bg-brand-500/10' : 'border-slate-200 hover:border-slate-300 dark:border-ink-700')}>
+                    className={cx('rounded-2xl border-2 p-4 text-left transition disabled:cursor-not-allowed disabled:opacity-50', form.channel === o.v ? 'border-brand-500 bg-brand-50/60 dark:bg-brand-500/10' : 'border-slate-200 hover:border-slate-300 dark:border-ink-700')}>
                     <o.icon className="size-5 text-brand-600" />
                     <p className="mt-2 font-bold">{o.t}</p>
                     <p className="mt-0.5 text-xs text-slate-500">{o.d}</p>
@@ -208,11 +208,11 @@ export default function CampaignEditor() {
                 ))}
               </div>
             </div>
-            {form.channel !== 'meta' && (
+            {form.channel === 'whatsapp' && (
               <Field label="Number to send from">
                 <Select value={form.sessionId} onChange={(e) => set({ sessionId: e.target.value })}>
                   <option value="">Choose…</option>
-                  {numbers.filter((n) => n.channel !== 'meta').map((n) => <option key={n.id} value={n.id}>{n.label}{n.status !== 'ready' ? ' (not connected)' : ''}{n.warmupDay ? ` · warm-up day ${n.warmupDay}` : ''}</option>)}
+                  {numbers.filter((n) => n.channel === 'whatsapp').map((n) => <option key={n.id} value={n.id}>{n.label}{n.status !== 'ready' ? ' (not connected)' : ''}{n.warmupDay ? ` · warm-up day ${n.warmupDay}` : ''}</option>)}
                 </Select>
               </Field>
             )}
@@ -268,7 +268,7 @@ export default function CampaignEditor() {
           </div>
         )}
 
-        {step === 2 && form.channel !== 'meta' && (
+        {step === 2 && form.channel === 'whatsapp' && (
           <div className="grid gap-8 lg:grid-cols-2">
             <div className="space-y-4">
               {templates.length > 0 && (

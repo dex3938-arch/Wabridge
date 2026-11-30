@@ -12,23 +12,24 @@ Set-Location (Split-Path -Parent $PSScriptRoot)
 
 switch ($Command) {
   'stop'   { docker compose stop }
-  'start'  { docker compose up -d; Start-Process 'http://localhost:8080' }
+  'start'  { docker compose up -d --remove-orphans; Start-Process 'http://localhost:8080' }
   'logs'   { docker compose logs -f --tail 100 }
   'status' { docker compose ps }
-  'update' { docker compose pull openwa; docker compose up -d --build }
+  'update' { docker compose pull engine; docker compose up -d --build --remove-orphans }
   'backup' {
     New-Item -ItemType Directory -Force -Path backups | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd-HHmm'
     $dest = (Resolve-Path backups).Path
-    docker run --rm -v wabridge_wabridge-data:/data -v "${dest}:/backup" alpine tar czf "/backup/wabridge-$stamp.tgz" -C /data .
-    docker run --rm -v wabridge_openwa-data:/data -v "${dest}:/backup" alpine tar czf "/backup/engine-$stamp.tgz" -C /data .
+    # --volumes-from reads each container's own data folder, whatever its Docker volume is called.
+    docker run --rm --volumes-from wabridge -v "${dest}:/backup" alpine tar czf "/backup/wabridge-$stamp.tgz" -C /app/data .
+    docker run --rm --volumes-from wabridge-engine -v "${dest}:/backup" alpine tar czf "/backup/engine-$stamp.tgz" -C /app/data .
     Write-Host "Saved to $dest" -ForegroundColor Green
   }
   'test' {
-    $email = Read-Host 'Admin email'
-    $pass = Read-Host 'Admin password' -AsSecureString
+    $email = Read-Host 'Super admin email'
+    $pass = Read-Host 'Super admin password' -AsSecureString
     $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($pass))
-    docker compose exec -e WB_EMAIL=$email -e WB_PASSWORD=$plain wabridge node --disable-warning=ExperimentalWarning scripts/smoke-test.mjs
+    docker compose exec -u node -e WB_EMAIL=$email -e WB_PASSWORD=$plain wabridge node --disable-warning=ExperimentalWarning scripts/smoke-test.mjs
   }
   default { Write-Host 'Commands: stop | start | logs | status | update | backup | test' }
 }

@@ -58,7 +58,7 @@ export default function Explorer() {
 
   return (
     <div>
-      <PageHeader eyebrow="Connect" title="Engine API explorer" description="Every WhatsApp engine endpoint (groups, channels, labels, status, catalog, polls, profile…) — callable from here with your server-side key." />
+      <PageHeader eyebrow="Connect" title="API explorer" description="Every WhatsApp engine endpoint (groups, channels, labels, status, catalog, polls, profile…) — callable from here with your server-side key." />
       <Callout tone="amber" icon={Info} className="mb-6">Admin tool. Requests run directly against the engine — be careful with DELETE and logout endpoints.</Callout>
       <div className="grid gap-6 lg:grid-cols-[360px_1fr]">
         <Card className="flex max-h-[75vh] flex-col">
@@ -69,7 +69,7 @@ export default function Explorer() {
             </div>
             <Select value={sessionId} onChange={(e) => setSessionId(e.target.value)} className="py-2 text-xs">
               <option value="">Fill {'{sessionId}'} with…</option>
-              {(numbers.data?.numbers || []).filter((n) => n.channel !== 'meta').map((n) => <option key={n.id} value={n.id}>{n.label}</option>)}
+              {(numbers.data?.numbers || []).filter((n) => n.channel === 'whatsapp').map((n) => <option key={n.id} value={n.id}>{n.label}</option>)}
             </Select>
           </div>
           <div className="flex-1 overflow-y-auto p-2">

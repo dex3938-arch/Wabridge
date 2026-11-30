@@ -1,23 +1,18 @@
 import crypto from 'node:crypto';
-import { get, run, logActivity, getSettings, saveSettings } from '../db.js';
-import { engine } from './openwa.js';
+import { get, run, logActivity } from '../db.js';
+import { withWorkspace } from '../context.js';
+import { engineWebhookSecret, firstTime, sessionWorkspace, listWorkspaces, getWorkspace, audit } from '../platform.js';
+import { engine } from './engine.js';
 import { broadcast } from './events.js';
 import { emitOutbound } from './outbound.js';
 import { saveBase64 } from './media.js';
-import { META_SESSION } from './meta.js';
+import { META_SESSION, metaConfig } from './meta.js';
 import { handleInbound } from './automation.js';
 import { upsertConversation, upsertContact, recordMessage, setMessageStatusByWaId, conversationView } from './messaging.js';
 import { phoneFromChatId, isGroupChat, sleep } from './text.js';
 
 // ---------- engine webhook signature ----------
-export function engineWebhookSecret() {
-  let { webhookSecret } = getSettings('engine');
-  if (!webhookSecret) {
-    webhookSecret = crypto.randomBytes(24).toString('hex');
-    saveSettings('engine', { webhookSecret });
-  }
-  return webhookSecret;
-}
+export { engineWebhookSecret };
 
 export function verifyEngineSignature(rawBody, header) {
   if (!header) return false;
@@ -25,12 +20,6 @@ export function verifyEngineSignature(rawBody, header) {
   const a = Buffer.from(String(header));
   const b = Buffer.from(expected);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-function firstTime(key) {
-  if (!key) return true;
-  const info = run('INSERT OR IGNORE INTO seen_events(key) VALUES(?)', String(key));
-  return info.changes > 0;
 }
 
 // ---------- group names (cached per session) ----------
@@ -100,9 +89,28 @@ async function onMessage(sessionId, data, direction) {
 
 const SESSION_EVENTS = new Set(['session.status', 'session.authenticated', 'session.disconnected', 'session.qr']);
 
+// Numbers nobody owns yet (created outside WaBridge) are reported once, then ignored until the
+// super admin assigns them to a workspace.
+const reportedOrphans = new Set();
+
+/** An engine event runs inside the workspace that owns the number it came from. */
 export async function handleEngineEvent(payload) {
-  const { event, sessionId, data = {}, idempotencyKey } = payload || {};
+  const { event, sessionId } = payload || {};
   if (!event || !sessionId) return;
+  const wsId = sessionWorkspace(sessionId);
+  if (!wsId) {
+    if (!reportedOrphans.has(sessionId)) {
+      reportedOrphans.add(sessionId);
+      audit('engine.unassigned', `Events from a number that belongs to no workspace (${sessionId}) were ignored. Assign it in Super admin → Numbers.`, { level: 'warn' });
+    }
+    return;
+  }
+  if (getWorkspace(wsId)?.status === 'suspended') return;
+  return withWorkspace(wsId, () => handleWorkspaceEvent(payload));
+}
+
+async function handleWorkspaceEvent(payload) {
+  const { event, sessionId, data = {}, idempotencyKey } = payload || {};
   if (!firstTime(idempotencyKey)) return;
 
   switch (event) {
@@ -137,6 +145,17 @@ export async function handleEngineEvent(payload) {
 }
 
 // ---------- Meta Cloud API inbound ----------
+/** The workspace whose Meta settings use this phone number id (each workspace has its own app). */
+export function metaWorkspaceFor(body) {
+  const phoneId = body?.entry?.[0]?.changes?.[0]?.value?.metadata?.phone_number_id;
+  if (!phoneId) return null;
+  for (const w of listWorkspaces()) {
+    if (w.status !== 'active') continue;
+    if (withWorkspace(w.id, () => metaConfig().phoneNumberId) === String(phoneId)) return w.id;
+  }
+  return null;
+}
+
 export async function handleMetaEvent(body) {
   for (const entry of body?.entry || []) {
     for (const change of entry.changes || []) {

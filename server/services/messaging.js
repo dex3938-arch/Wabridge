@@ -1,9 +1,11 @@
 import { get, run, all, nowIso, logActivity } from '../db.js';
-import { engine, EngineError } from './openwa.js';
+import { currentWorkspaceId } from '../context.js';
+import { sessionWorkspace } from '../platform.js';
+import { engine, EngineError } from './engine.js';
 import { broadcast } from './events.js';
 import { emitOutbound } from './outbound.js';
 import { META_SESSION, metaSendText, metaSendMedia } from './meta.js';
-import { phoneFromChatId, isGroupChat, toChatId, cleanChatId, preview } from './text.js';
+import { phoneFromChatId, isGroupChat, toChatId, preview } from './text.js';
 import { saveBase64 } from './media.js';
 
 // ---------- conversations & contacts ----------
@@ -18,29 +20,31 @@ export function upsertContact(phone, name, source = 'whatsapp') {
   return get('SELECT * FROM contacts WHERE phone = ?', phone);
 }
 
-export function upsertConversation({ channel = 'openwa', sessionId, chatId, name, phone: phoneHint }) {
-  const normChatId = cleanChatId(chatId);
-  const phone = phoneHint || phoneFromChatId(normChatId);
-  const group = isGroupChat(normChatId) ? 1 : 0;
+export function upsertConversation({ channel = 'whatsapp', sessionId, chatId, name, phone: phoneHint }) {
+  const phone = phoneHint || phoneFromChatId(chatId);
+  const group = isGroupChat(chatId) ? 1 : 0;
   run(
     `INSERT INTO conversations(channel, session_id, chat_id, phone, name, is_group)
      VALUES(?, ?, ?, ?, ?, ?)
      ON CONFLICT(session_id, chat_id) DO UPDATE SET
-       name = COALESCE(conversations.name, excluded.name),
+       name = COALESCE(excluded.name, conversations.name),
        phone = COALESCE(conversations.phone, excluded.phone)`,
     channel,
     sessionId,
-    normChatId,
+    chatId,
     phone,
     name || null,
     group,
   );
-  return get('SELECT * FROM conversations WHERE session_id = ? AND chat_id = ?', sessionId, normChatId);
+  return get('SELECT * FROM conversations WHERE session_id = ? AND chat_id = ?', sessionId, chatId);
 }
+
+// Pending AI drafts waiting for a person (shown as a badge in the inbox list).
+const PENDING_DRAFTS = `(SELECT COUNT(*) FROM ai_drafts d WHERE d.conversation_id = c.id AND d.status = 'pending') AS pending_drafts`;
 
 export function conversationView(id) {
   return get(
-    `SELECT c.*, u.name AS assignee_name, ct.id AS contact_id, ct.tags AS contact_tags, ct.opted_out
+    `SELECT c.*, u.name AS assignee_name, ct.id AS contact_id, ct.tags AS contact_tags, ct.opted_out, ${PENDING_DRAFTS}
        FROM conversations c
        LEFT JOIN users u ON u.id = c.assigned_to
        LEFT JOIN contacts ct ON ct.phone = c.phone
@@ -67,23 +71,6 @@ export function recordMessage(conv, m) {
   if (m.waId) {
     const dup = get('SELECT id FROM messages WHERE conversation_id = ? AND wa_id = ?', conv.id, m.waId);
     if (dup) return null;
-  }
-  if (m.direction === 'out' && m.body) {
-    const pendingDup = get(
-      `SELECT id FROM messages
-       WHERE conversation_id = ? AND direction = 'out' AND body = ? AND (wa_id IS NULL OR wa_id = ?)
-         AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 seconds')
-       ORDER BY id DESC LIMIT 1`,
-      conv.id,
-      m.body,
-      m.waId || '',
-    );
-    if (pendingDup) {
-      if (m.waId) {
-        run('UPDATE messages SET wa_id = ?, status = ? WHERE id = ?', m.waId, m.status || 'sent', pendingDup.id);
-      }
-      return get('SELECT * FROM messages WHERE id = ?', pendingDup.id);
-    }
   }
   const info = run(
     `INSERT INTO messages(conversation_id, wa_id, direction, type, body, media_name, media_path, media_mime, status, error, author, created_at)
@@ -141,6 +128,15 @@ export function setMessageStatusByWaId(waId, status) {
 }
 
 // ---------- sending ----------
+/** Thrown when a send targets a contact who opted out. Every sender goes through sendMessage. */
+export class OptedOutError extends Error {
+  constructor(who) {
+    super(`${who} opted out (sent STOP). Nothing can be sent until they reply START.`);
+    this.status = 409;
+    this.code = 'OPTED_OUT';
+  }
+}
+
 function sentTodayFor(sessionId) {
   return get(
     `SELECT COUNT(*) AS n FROM messages m JOIN conversations c ON c.id = m.conversation_id
@@ -153,17 +149,31 @@ function sentTodayFor(sessionId) {
 /**
  * Send one message through the right channel and keep the inbox in sync.
  * media: { kind: image|video|audio|document, url?, base64?, mimetype?, filename? }
+ * Refuses (409 OPTED_OUT) when the contact opted out — agents, automations, the AI, campaigns and the
+ * public API alike. `allowOptedOut` is only for the one confirmation reply to the STOP itself.
  */
-export async function sendMessage({ sessionId, chatId, phone, text, media, author = 'agent', quotedMessageId, name, conv: existingConv }) {
+export async function sendMessage({ sessionId, chatId, phone, text, media, author = 'agent', quotedMessageId, name, allowOptedOut = false }) {
   if (!sessionId) throw Object.assign(new Error('Choose a WhatsApp number to send from.'), { status: 400 });
-  const target = cleanChatId(chatId || toChatId(phone));
+  const target = chatId || toChatId(phone);
   const channel = sessionId === META_SESSION ? 'meta' : 'whatsapp';
-  const conv = existingConv || upsertConversation({ channel, sessionId, chatId: target, name });
-  if (!conv || !conv.id) {
-    throw Object.assign(new Error('Conversation not found.'), { status: 404 });
+  // A workspace can only send from its own numbers, whatever session id a request names.
+  if (channel === 'whatsapp' && sessionWorkspace(sessionId) !== currentWorkspaceId()) {
+    throw Object.assign(new Error('This WhatsApp number does not belong to your workspace.'), { status: 403, code: 'NOT_YOUR_NUMBER' });
+  }
+  const conv = upsertConversation({ channel, sessionId, chatId: target, name });
+
+  if (!conv.is_group && conv.phone && !allowOptedOut) {
+    const contact = get('SELECT name, phone, opted_out FROM contacts WHERE phone = ?', conv.phone);
+    if (contact?.opted_out) {
+      logActivity('message.blocked', `Blocked a ${author} message to ${contact.name || contact.phone}: contact opted out`, {
+        level: 'warn',
+        meta: { sessionId, author },
+      });
+      throw new OptedOutError(contact.name || contact.phone);
+    }
   }
 
-  if (channel !== 'meta') {
+  if (channel === 'whatsapp') {
     const number = get('SELECT daily_limit FROM numbers WHERE session_id = ?', sessionId);
     if (number?.daily_limit && sentTodayFor(sessionId) >= number.daily_limit) {
       throw Object.assign(new Error(`Daily limit of ${number.daily_limit} messages reached for this number.`), {
@@ -211,6 +221,8 @@ export async function sendMessage({ sessionId, chatId, phone, text, media, autho
     run("UPDATE messages SET wa_id = ?, status = 'sent' WHERE id = ?", waId, pending.id);
     if (author === 'agent') {
       run('UPDATE conversations SET last_human_reply_at = ?, unread = 0 WHERE id = ?', nowIso(), conv.id);
+      // A person answered, so any AI suggestion still waiting for this chat is out of date.
+      run("UPDATE ai_drafts SET status = 'superseded', decided_at = ? WHERE conversation_id = ? AND status = 'pending'", nowIso(), conv.id);
     }
     const message = get('SELECT * FROM messages WHERE id = ?', pending.id);
     broadcast('message.status', { id: message.id, conversationId: conv.id, status: 'sent', waId });
@@ -235,9 +247,15 @@ export async function sendMessage({ sessionId, chatId, phone, text, media, autho
   }
 }
 
-export function listConversations({ status, assigned, sessionId, q, userId, limit = 60, before }) {
+/** `onlyFor`: a team member's id — only the chats the owner shared with them. */
+export function listConversations({ status, assigned, sessionId, q, userId, drafts, onlyFor = null, limit = 60, before }) {
   const where = [];
   const params = [];
+  if (onlyFor != null) {
+    where.push('c.id IN (SELECT conversation_id FROM conversation_access WHERE user_id = ?)');
+    params.push(onlyFor);
+  }
+  if (drafts) where.push("EXISTS (SELECT 1 FROM ai_drafts d WHERE d.conversation_id = c.id AND d.status = 'pending')");
   if (status && status !== 'all') {
     where.push('c.status = ?');
     params.push(status);
@@ -260,7 +278,7 @@ export function listConversations({ status, assigned, sessionId, q, userId, limi
     where.push('c.last_at < ?');
     params.push(before);
   }
-  const sql = `SELECT c.*, u.name AS assignee_name, ct.opted_out
+  const sql = `SELECT c.*, u.name AS assignee_name, ct.opted_out, ${PENDING_DRAFTS}
                  FROM conversations c
                  LEFT JOIN users u ON u.id = c.assigned_to
                  LEFT JOIN contacts ct ON ct.phone = c.phone

@@ -67,6 +67,10 @@
       "destination": "/app.html"
     },
     {
+      "source": "/platform(.*)",
+      "destination": "/app.html"
+    },
+    {
       "source": "/app(.*)",
       "destination": "/app.html"
     },

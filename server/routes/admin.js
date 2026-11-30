@@ -1,24 +1,37 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { all, get, run, getSettings, saveSettings, DEFAULT_SETTINGS, parseJson, logActivity } from '../db.js';
-import { requireAdmin, hashPassword, createApiKey } from '../auth.js';
+import { all, get, run, tx, getSettings, saveSettings, DEFAULT_SETTINGS, parseJson, logActivity } from '../db.js';
+import { requireAdmin, requireOwner, createApiKey } from '../auth.js';
 import { config } from '../config.js';
-import { request, engine } from '../services/openwa.js';
+import { currentWorkspaceId } from '../context.js';
+import {
+  primaryWorkspaceId,
+  indexApiKey,
+  workspaceAccounts,
+  findAccountByEmail,
+  createAccount,
+  updateAccount,
+  deleteAccount,
+  getAccount,
+} from '../platform.js';
+import { chatSharingChanged, broadcast } from '../services/events.js';
+import { isOwner, requireAllChats } from '../access.js';
+import { request, engine } from '../services/engine.js';
 import { engineState, hookUrl, tick } from '../services/monitor.js';
 import { OUTBOUND_EVENTS, testOutbound } from '../services/outbound.js';
 import { metaConfig, metaPhoneInfo, metaTemplates } from '../services/meta.js';
+import { resolveAiSettings } from '../services/ai.js';
 
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
 // ---------------- settings ----------------
 export const settings = Router();
-const SECRET_KEYS = { ai: ['apiKey'], meta: ['accessToken', 'appSecret'], engine: ['webhookSecret'] };
+const SECRET_KEYS = { ai: ['apiKey'], meta: ['accessToken', 'appSecret'] };
 const mask = (v) => (v ? `••••${String(v).slice(-4)}` : '');
 
 settings.get('/', (req, res) => {
   const out = {};
   for (const section of Object.keys(DEFAULT_SETTINGS)) {
-    if (section === 'engine') continue;
     const s = getSettings(section);
     for (const k of SECRET_KEYS[section] || []) {
       s[`${k}Set`] = Boolean(s[k]);
@@ -26,17 +39,21 @@ settings.get('/', (req, res) => {
     }
     out[section] = s;
   }
-  out.ai.apiKeySet ||= Boolean(config.anthropicKey || config.geminiKey);
-  out.ai.apiKeyFromEnv = !getSettings('ai').apiKey && Boolean(config.anthropicKey || config.geminiKey);
+  // Server AI keys (GEMINI_API_KEY / GROQ_API_KEY / ANTHROPIC_API_KEY) only ever cover the primary workspace.
+  const effectiveAi = resolveAiSettings();
+  out.ai.provider = effectiveAi.provider;
+  out.ai.model = effectiveAi.model;
+  out.ai.apiKeySet = Boolean(effectiveAi.apiKey);
+  out.ai.apiKeyFromEnv = effectiveAi.apiKeyFromEnv;
   const mc = metaConfig();
-  out.meta.webhookUrl = `${config.publicUrl}/hooks/meta`;
+  out.meta.webhookUrl = `${config.publicUrl}/hooks/meta/${currentWorkspaceId()}`;
   out.meta.verifyTokenSet = Boolean(mc.verifyToken);
   res.json(out);
 });
 
 settings.put('/:section', requireAdmin, (req, res) => {
   const section = req.params.section;
-  if (!DEFAULT_SETTINGS[section] || section === 'engine') throw bad('Unknown settings section.', 404);
+  if (!DEFAULT_SETTINGS[section]) throw bad('Unknown settings section.', 404);
   const patch = {};
   for (const [k, v] of Object.entries(req.body || {})) {
     if (!(k in DEFAULT_SETTINGS[section])) continue;
@@ -47,6 +64,9 @@ settings.put('/:section', requireAdmin, (req, res) => {
       continue;
     }
     patch[k] = v;
+  }
+  if (section === 'ai' && patch.mode !== undefined && !['auto', 'approve'].includes(patch.mode)) {
+    throw bad('AI reply mode must be "auto" or "approve".');
   }
   if (section === 'meta' && patch.enabled && !patch.verifyToken && !getSettings('meta').verifyToken) {
     patch.verifyToken = crypto.randomBytes(12).toString('hex');
@@ -67,17 +87,21 @@ engineRoutes.get('/', async (req, res) => {
   } catch (e) {
     health = { status: 'down', error: e.message };
   }
+  const online = health?.status === 'ok';
+  // Connection details are for the platform owner only.
+  if (!req.user.isSuperAdmin) return res.json({ online, checkedAt: engineState.checkedAt });
   res.json({
-    url: config.openwaUrl,
-    keySet: Boolean(config.openwaKey),
-    online: health?.status === 'ok',
+    embedded: !config.useExternalEngine,
+    url: config.useExternalEngine ? config.engineUrl : 'embedded://baileys',
+    keySet: config.useExternalEngine ? Boolean(config.engineKey) : true,
+    online,
     health,
     engineType: current?.engine || current?.type || current?.name || current || null,
     webhookUrl: hookUrl(),
     checkedAt: engineState.checkedAt,
   });
 });
-engineRoutes.post('/refresh', async (req, res) => {
+engineRoutes.post('/refresh', requireAdmin, async (req, res) => {
   await tick();
   res.json({ online: engineState.online, error: engineState.error });
 });
@@ -85,6 +109,8 @@ engineRoutes.post('/refresh', async (req, res) => {
 // ---------------- integrations ----------------
 export const integrations = Router();
 integrations.use(requireAdmin);
+// Webhooks receive every message and API keys reach every chat: off-limits to people with shared chats only.
+integrations.use(['/webhooks', '/api-keys'], requireAllChats);
 
 integrations.get('/webhooks', (req, res) => {
   const hooks = all('SELECT * FROM outbound_webhooks ORDER BY id DESC').map((h) => ({
@@ -133,6 +159,7 @@ integrations.post('/api-keys', (req, res) => {
   const name = String(req.body?.name || '').trim() || 'API key';
   const { key, prefix, hash } = createApiKey();
   run('INSERT INTO api_keys(name, prefix, key_hash) VALUES(?, ?, ?)', name, prefix, hash);
+  indexApiKey(hash, currentWorkspaceId());
   logActivity('apikey.created', `API key "${name}" created`, { userId: req.user.id });
   res.json({ key, prefix });
 });
@@ -155,40 +182,106 @@ integrations.get('/meta/templates', async (req, res) => {
 });
 
 // ---------------- team ----------------
+// People live in the platform database (one sign-in across the platform); the owner manages them.
 export const team = Router();
-team.get('/', (req, res) => {
-  res.json({ users: all('SELECT id, name, email, role, active, last_login, created_at FROM users ORDER BY id') });
+const memberView = (a, shared) => ({
+  id: a.id,
+  name: a.name,
+  email: a.email,
+  role: a.role,
+  chatScope: a.role === 'owner' ? 'all' : a.chat_scope,
+  active: a.active,
+  last_login: a.last_login,
+  created_at: a.created_at,
+  sharedChats: shared ?? 0,
 });
-team.post('/', requireAdmin, (req, res) => {
-  const { name, email, password, role = 'agent' } = req.body || {};
+
+team.get('/', (req, res) => {
+  const people = workspaceAccounts(currentWorkspaceId());
+  // Only the owner sees emails, roles and sharing; everyone else gets names for assignee labels.
+  if (!isOwner(req.user)) return res.json({ users: people.map((a) => ({ id: a.id, name: a.name, role: a.role, active: a.active })) });
+  const counts = Object.fromEntries(all('SELECT user_id, COUNT(*) AS n FROM conversation_access GROUP BY user_id').map((r) => [r.user_id, r.n]));
+  res.json({ users: people.map((a) => memberView(a, counts[a.id])) });
+});
+
+team.post('/', requireOwner, (req, res) => {
+  const { name, email, password, role = 'agent', chatScope = 'selected' } = req.body || {};
   if (!name?.trim() || !/^\S+@\S+\.\S+$/.test(email || '')) throw bad('Enter a name and a valid email.');
   if (!password || password.length < 8) throw bad('Password must be at least 8 characters.');
-  if (get('SELECT 1 FROM users WHERE email = ?', email.trim())) throw bad('This email is already on the team.', 409);
-  run('INSERT INTO users(name, email, password_hash, role) VALUES(?, ?, ?, ?)', name.trim(), email.trim(), hashPassword(password), role === 'admin' ? 'admin' : 'agent');
-  logActivity('team.added', `${name} joined the team as ${role}`, { userId: req.user.id });
-  res.json({ ok: true });
+  if (findAccountByEmail(email)) throw bad('This email already has an account.', 409);
+  const acc = createAccount({
+    workspaceId: currentWorkspaceId(),
+    name,
+    email,
+    password,
+    role: role === 'admin' ? 'admin' : 'agent',
+    chatScope: chatScope === 'all' ? 'all' : 'selected',
+  });
+  logActivity('team.added', `${acc.name} joined the team as ${acc.role}`, { userId: req.user.id });
+  res.json({ ok: true, id: acc.id });
 });
-team.put('/:id', requireAdmin, (req, res) => {
-  const { role, active, password, name } = req.body || {};
-  const u = get('SELECT * FROM users WHERE id = ?', req.params.id);
-  if (!u) throw bad('User not found.', 404);
-  const admins = get("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND active = 1").n;
-  if (u.role === 'admin' && admins <= 1 && (role === 'agent' || active === false)) throw bad('Keep at least one active admin.');
-  if (role) run('UPDATE users SET role = ? WHERE id = ?', role === 'admin' ? 'admin' : 'agent', u.id);
-  if (active !== undefined) run('UPDATE users SET active = ? WHERE id = ?', active ? 1 : 0, u.id);
-  if (name) run('UPDATE users SET name = ? WHERE id = ?', name, u.id);
-  if (password) {
-    if (password.length < 8) throw bad('Password must be at least 8 characters.');
-    run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(password), u.id);
+
+function teamMember(id) {
+  const acc = getAccount(Number(id));
+  if (!acc || acc.workspace_id !== currentWorkspaceId()) throw bad('User not found.', 404);
+  return acc;
+}
+
+team.put('/:id', requireOwner, (req, res) => {
+  const { role, active, password, name, chatScope } = req.body || {};
+  const u = teamMember(req.params.id);
+  if (u.role === 'owner' && (role !== undefined || active === false)) throw bad('The owner stays owner and active.');
+  if (password !== undefined && String(password).length < 8) throw bad('Password must be at least 8 characters.');
+  updateAccount(u.id, {
+    name: name || undefined,
+    role: role === undefined || u.role === 'owner' ? undefined : role === 'admin' ? 'admin' : 'agent',
+    chatScope: chatScope === undefined || u.role === 'owner' ? undefined : chatScope,
+    active: active === undefined ? undefined : Boolean(active),
+    password: password || undefined,
+  });
+  // Role, chat access and on/off all change what this person's open tabs may receive.
+  if (chatScope !== undefined || role !== undefined || active !== undefined) {
+    chatSharingChanged(currentWorkspaceId());
+    broadcast('access', { userIds: [u.id] });
   }
   res.json({ ok: true });
 });
-team.delete('/:id', requireAdmin, (req, res) => {
-  if (Number(req.params.id) === req.user.id) throw bad('You cannot remove yourself.');
-  const u = get('SELECT role FROM users WHERE id = ?', req.params.id);
-  if (u?.role === 'admin' && get("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").n <= 1) throw bad('Keep at least one admin.');
-  run('DELETE FROM users WHERE id = ?', req.params.id);
+
+team.delete('/:id', requireOwner, (req, res) => {
+  const u = teamMember(req.params.id);
+  if (u.id === req.user.id || u.role === 'owner') throw bad('The owner cannot be removed.');
+  deleteAccount(u.id);
+  chatSharingChanged(currentWorkspaceId());
+  logActivity('team.removed', `${u.name} was removed from the team`, { level: 'warn', userId: req.user.id });
   res.json({ ok: true });
+});
+
+// The chats shared with one member, and replacing that list (owner only).
+team.get('/:id/chats', requireOwner, (req, res) => {
+  const u = teamMember(req.params.id);
+  const rows = all(
+    `SELECT c.id, c.name, c.phone, c.last_message, c.last_at, (a.user_id IS NOT NULL) AS shared
+       FROM conversations c LEFT JOIN conversation_access a ON a.conversation_id = c.id AND a.user_id = ?
+      WHERE c.is_group = 0 OR a.user_id IS NOT NULL
+      ORDER BY shared DESC, COALESCE(c.last_at, c.created_at) DESC LIMIT 300`,
+    u.id,
+  );
+  res.json({ member: memberView(u), chats: rows.map((c) => ({ ...c, shared: Boolean(c.shared) })) });
+});
+
+team.put('/:id/chats', requireOwner, (req, res) => {
+  const u = teamMember(req.params.id);
+  if (u.role === 'owner') throw bad('The owner already sees every chat.');
+  const ids = [...new Set((Array.isArray(req.body?.conversationIds) ? req.body.conversationIds : []).map(Number).filter(Boolean))];
+  const existing = new Set(all('SELECT id FROM conversations').map((c) => c.id));
+  tx(() => {
+    run('DELETE FROM conversation_access WHERE user_id = ?', u.id);
+    for (const id of ids) if (existing.has(id)) run('INSERT INTO conversation_access(conversation_id, user_id, granted_by) VALUES(?, ?, ?)', id, u.id, req.user.id);
+  });
+  chatSharingChanged(currentWorkspaceId());
+  broadcast('access', { userIds: [u.id] });
+  logActivity('team.chats', `${ids.length} chat${ids.length === 1 ? '' : 's'} shared with ${u.name}`, { userId: req.user.id });
+  res.json({ ok: true, shared: ids.filter((id) => existing.has(id)).length });
 });
 
 // ---------------- activity ----------------
@@ -202,15 +295,10 @@ activity.get('/', (req, res) => {
 });
 
 // ---------------- API explorer (full engine access) ----------------
+// Full engine access reaches every workspace's numbers, so it is for the platform owner only.
 export const explorer = Router();
-explorer.use(requireAdmin);
+explorer.use((req, res, next) => (req.user?.isSuperAdmin && !req.user?.viewing ? next() : res.status(403).json({ error: 'Super admin only.', code: 'FORBIDDEN' })));
 explorer.get('/spec', async (req, res) => {
-  if (!(process.env.USE_EXTERNAL_OPENWA === 'true' || process.env.USE_EXTERNAL_OPENWA === '1')) {
-    return res.json({
-      endpoints: [],
-      note: 'WaBridge is running the embedded Baileys engine. External engine API docs are only available when an external engine is configured.',
-    });
-  }
   const out = await request('GET', '/api/docs-json', { raw: true });
   if (out.status !== 200 || typeof out.data !== 'object') {
     return res.json({ endpoints: [], note: 'Engine API docs are disabled. Set ENABLE_SWAGGER=true on the engine to list endpoints here.' });

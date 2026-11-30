@@ -21,7 +21,6 @@
   <div class="container split">
     <div>
       <ol class="crumbs"><li><a href="index.html">Home</a></li><li aria-current="page">How it works</li></ol>
-      <span class="eyebrow"><span class="dot"></span>Setup guide</span>
       <h1>How WaBridge works — and how to <span class="grad">set it up on Windows</span></h1>
       <p class="lead">Two small programs run side by side on your computer: the WaBridge workspace you see, and an open-source WhatsApp engine that keeps your linked numbers online. Setting both up takes about fifteen minutes.</p>
       <div class="actions"><a class="btn btn-primary" href="#install">Jump to installation <svg aria-hidden="true"><use href="#i-arrow"/></svg></a><a class="btn btn-glass" href="#requirements">Check requirements</a></div>
@@ -35,14 +34,14 @@
 <section class="section" id="architecture">
   <div class="container">
     <div class="center reveal">
-      <span class="eyebrow"><span class="dot"></span>Architecture</span>
+      <span class="eyebrow">Architecture</span>
       <h2>What happens when a customer messages you</h2>
       <p class="lead">Messages travel from WhatsApp to the engine, which passes them to WaBridge with a signature so nothing can be faked on the way.</p>
     </div>
     <figure class="glass diagram mt-2 reveal">
       <svg viewBox="0 0 1000 300" role="img" aria-labelledby="diag-title diag-desc">
         <title id="diag-title">WaBridge architecture</title>
-        <desc id="diag-desc">Your team uses the WaBridge dashboard in a browser. WaBridge runs a built-in WhatsApp engine, which keeps the WhatsApp number linked. An optional connection goes to the Meta Cloud API.</desc>
+        <desc id="diag-desc">Your team uses the WaBridge dashboard in a browser. WaBridge talks to its private WhatsApp engine, which keeps the WhatsApp number linked. An optional connection goes to the Meta Cloud API.</desc>
         <defs>
           <linearGradient id="dg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d1fae5"/></linearGradient>
           <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#059669"/></marker>
@@ -83,7 +82,7 @@
 <section class="section" id="requirements">
   <div class="container split">
     <div class="reveal">
-      <span class="eyebrow"><span class="dot"></span>Before you start</span>
+      <span class="eyebrow">Before you start</span>
       <h2>What you need</h2>
       <p class="lead">A normal office laptop is enough for one or two numbers. Keep it plugged in and set to not sleep while WaBridge is running.</p>
     </div>
@@ -99,17 +98,32 @@
 <section class="section" id="install">
   <div class="container">
     <div class="center reveal">
-      <span class="eyebrow"><span class="dot"></span>Installation</span>
+      <span class="eyebrow">Installation</span>
       <h2>Install WaBridge in six steps</h2>
     </div>
     <ol class="steps mt-2 list-reset">
       <li class="step reveal"><div class="glass card"><h3>Install Docker Desktop</h3><p>Download it from docker.com, keep the default WSL 2 option, restart if asked, and wait until it shows “Engine running”.</p></div></li>
-      <li class="step reveal"><div class="glass card"><h3>Unzip WaBridge</h3><p>Extract the zip somewhere simple, such as <span class="kbd">C:\WaBridge</span>. Avoid OneDrive-synced folders.</p></div></li>
-      <li class="step reveal"><div class="glass card"><h3>Double-click Start WaBridge.bat</h3><p>It creates fresh secret keys, downloads the engine (about 1 GB, first time only) and opens your browser.</p></div></li>
+      <li class="step reveal"><div class="glass card"><h3>Get the code</h3><p>Download the ZIP from GitHub (or <span class="kbd">git clone</span>) and extract it somewhere simple, such as <span class="kbd">C:\WaBridge</span>. Avoid OneDrive-synced folders.</p></div></li>
+      <li class="step reveal"><div class="glass card"><h3>Double-click Start WaBridge.bat</h3><p>It is inside the <span class="kbd">WaBridge</span> folder. It creates fresh secret keys, downloads the engine (about 1 GB, first time only) and opens your browser.</p></div></li>
       <li class="step reveal"><div class="glass card"><h3>Create your admin login</h3><p>Enter your business name, your name, e-mail and a strong password. Teammates can be added later.</p></div></li>
       <li class="step reveal"><div class="glass card"><h3>Link your number</h3><p>WhatsApp numbers → Add number. On the phone: Linked devices → Link a device, then scan the QR.</p></div></li>
       <li class="step reveal"><div class="glass card"><h3>Turn on auto-replies</h3><p>Automations &amp; AI → Add starter rules. Message the number “price” from another phone and watch the reply arrive.</p></div></li>
     </ol>
+    {{#if githubUrl}}<div class="glass card mt-2 reveal" id="download">
+      <div class="split">
+        <div>
+          <h3>Download WaBridge</h3>
+          <p class="muted">The app and this website live in one GitHub repository. Download it as a ZIP, or clone it if you use Git.</p>
+          <div class="actions">
+            <a class="btn btn-primary" href="{{githubZip}}" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-download"/></svg>Download ZIP</a>
+            <a class="btn btn-glass" href="{{githubUrl}}" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-github"/></svg>View on GitHub</a>
+          </div>
+        </div>
+<pre class="code"><code>git clone {{githubClone}}
+cd {{githubRepo}}
+& ".\Start WaBridge.bat"</code></pre>
+      </div>
+    </div>{{/if}}
     <div class="grid grid-2 mt-2">
       <div class="glass card reveal">
         <h3>Prefer the command line?</h3>
@@ -134,7 +148,7 @@ powershell -ExecutionPolicy Bypass -File windows\manage.ps1 backup</code></pre>
 <section class="section" id="security">
   <div class="container split reverse">
     <div class="reveal">
-      <span class="eyebrow"><span class="dot"></span>Data &amp; security</span>
+      <span class="eyebrow">Data &amp; security</span>
       <h2>Where your data lives</h2>
       <p class="lead">Chats, contacts, media and logs are stored in two Docker volumes on your own computer. Nothing is sent to a WaBridge server — there isn't one.</p>
       <ul class="checks">
@@ -158,7 +172,7 @@ cloudflared tunnel --url http://localhost:8080</code></pre>
 <section class="section" id="official">
   <div class="container narrow">
     <div class="glass card reveal">
-      <span class="eyebrow"><span class="dot"></span>Optional</span>
+      <span class="eyebrow">Optional</span>
       <h2 class="mt-0">Connecting the official Meta Cloud API</h2>
       <p>The QR-linked channel needs no Meta setup. If you also want approved-template marketing at scale, you will need these from your Meta Business account:</p>
       <ul class="checks">

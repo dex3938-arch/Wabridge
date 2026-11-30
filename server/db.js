@@ -1,22 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { DATA_DIR } from './config.js';
+import { context } from './context.js';
 
-try {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-} catch {}
-
-export const db = new DatabaseSync(path.join(DATA_DIR, 'wabridge.sqlite'));
-const isServerless = process.env.VERCEL === '1' || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
-if (!isServerless) {
-  try {
-    db.exec('PRAGMA journal_mode = WAL;');
-  } catch {}
-}
-db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-
-db.exec(`
+// Every workspace (tenant) has its own SQLite file with this schema, so one business's chats,
+// contacts and settings can never show up in another's queries. Which file a query uses comes from
+// the workspace context (context.js); platform-level data (accounts, workspaces) lives in platform.js.
+// `users` here is a read-only mirror of the workspace's accounts, kept for joins and assignments.
+const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -57,7 +48,7 @@ CREATE TABLE IF NOT EXISTS contacts (
 );
 CREATE TABLE IF NOT EXISTS conversations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  channel TEXT NOT NULL DEFAULT 'openwa',
+  channel TEXT NOT NULL DEFAULT 'whatsapp',
   session_id TEXT NOT NULL,
   chat_id TEXT NOT NULL,
   phone TEXT,
@@ -114,7 +105,7 @@ CREATE TABLE IF NOT EXISTS templates (
 CREATE TABLE IF NOT EXISTS campaigns (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
-  channel TEXT NOT NULL DEFAULT 'openwa',
+  channel TEXT NOT NULL DEFAULT 'whatsapp',
   session_id TEXT,
   body TEXT,
   media TEXT,
@@ -216,15 +207,84 @@ CREATE TABLE IF NOT EXISTS seen_events (
   key TEXT PRIMARY KEY,
   seen_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
-`);
+CREATE TABLE IF NOT EXISTS ai_drafts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  body TEXT NOT NULL DEFAULT '',
+  confidence TEXT NOT NULL DEFAULT 'low',
+  needs_human INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending',
+  error TEXT,
+  decided_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  decided_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ai_drafts_conv ON ai_drafts(conversation_id, status, created_at);
+-- Chats the owner has shared with a team member. Members without "all chats" see only these.
+CREATE TABLE IF NOT EXISTS conversation_access (
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL,
+  granted_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (conversation_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_access_user ON conversation_access(user_id);
+`;
 
-// ---------- tiny query helpers ----------
-const cache = new Map();
+// Columns added after the first release: CREATE TABLE IF NOT EXISTS never alters an existing table.
+function ensureColumn(db, table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+function migrate(db) {
+  // Send time of the customer message that last changed consent, so a STOP and a START delivered
+  // out of order (e.g. a backlog after a reconnect) cannot undo the newer decision.
+  ensureColumn(db, 'contacts', 'consent_at', 'TEXT');
+  // Channel names are shown in the API; the linked-number channel is simply "whatsapp".
+  db.exec("UPDATE conversations SET channel = 'whatsapp' WHERE channel = 'openwa'");
+  db.exec("UPDATE campaigns SET channel = 'whatsapp' WHERE channel = 'openwa'");
+}
+
+// ---------- per-workspace database handles ----------
+const handles = new Map();
+let resolveFile = null;
+/** platform.js tells us where each workspace's file lives. */
+export function setWorkspaceResolver(fn) {
+  resolveFile = fn;
+}
+
+/** Open (and create or migrate) a workspace database. Cached for the life of the process. */
+export function workspaceDb(wsId) {
+  const id = Number(wsId);
+  let h = handles.get(id);
+  if (!h) {
+    if (!resolveFile) throw new Error('Workspace storage is not initialised.');
+    const file = resolveFile(id);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const db = new DatabaseSync(file);
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+    db.exec(SCHEMA);
+    migrate(db);
+    h = { db, stmts: new Map() };
+    handles.set(id, h);
+  }
+  return h;
+}
+
+function current() {
+  const wsId = context.getStore()?.wsId;
+  if (!wsId) throw Object.assign(new Error('No workspace selected for this request.'), { status: 500 });
+  return workspaceDb(wsId);
+}
+
+// ---------- tiny query helpers (always the current workspace) ----------
 function stmt(sql) {
-  let s = cache.get(sql);
+  const h = current();
+  let s = h.stmts.get(sql);
   if (!s) {
-    s = db.prepare(sql);
-    cache.set(sql, s);
+    s = h.db.prepare(sql);
+    h.stmts.set(sql, s);
   }
   return s;
 }
@@ -233,6 +293,7 @@ export const get = (sql, ...p) => stmt(sql).get(...p);
 export const run = (sql, ...p) => stmt(sql).run(...p);
 
 export function tx(fn) {
+  const { db } = current();
   db.exec('BEGIN');
   try {
     const r = fn();
@@ -260,7 +321,6 @@ export const DEFAULT_SETTINGS = {
     businessName: 'My Business',
     timezone: 'Asia/Kolkata',
     defaultCountryCode: '91',
-    allowRegistration: true,
   },
   businessHours: {
     enabled: false,
@@ -274,6 +334,8 @@ export const DEFAULT_SETTINGS = {
     optOutReply: 'You have been unsubscribed. Reply START to subscribe again.',
     optInReply: 'You are subscribed again. Reply STOP any time to unsubscribe.',
     humanTakeoverMinutes: 30,
+    // Messages older than this (a backlog delivered after a reconnect) get no bot or AI reply.
+    maxMessageAgeMinutes: 10,
     replyDelayMin: 2,
     replyDelayMax: 6,
     defaultMinDelay: 25,
@@ -289,8 +351,13 @@ export const DEFAULT_SETTINGS = {
     persona:
       'You are a friendly, concise customer-support assistant for our business on WhatsApp. Reply in the same language the customer uses (English, Hindi or Hinglish). Keep replies short (1-4 sentences). If you do not know something, say a team member will follow up.',
     knowledge: '',
-    handoffKeywords: 'agent, human, talk to person, call me',
+    handoffKeywords: 'agent, human, insaan, talk to person, call me',
     maxPerHour: 30,
+    // auto: confident replies go out by themselves, unsure ones wait as drafts.
+    // approve: every AI reply waits in the inbox for a person to send, edit or discard.
+    mode: 'auto',
+    // Fill name, requirement, budget and a hot/warm/cold score on the contact from the chat.
+    leadCapture: true,
   },
   meta: {
     enabled: false,
@@ -300,9 +367,6 @@ export const DEFAULT_SETTINGS = {
     appSecret: '',
     verifyToken: '',
     graphVersion: 'v23.0',
-  },
-  engine: {
-    webhookSecret: '',
   },
   alerts: {
     notifyOnDisconnect: true,
@@ -323,7 +387,17 @@ export function saveSettings(section, patch) {
   return next;
 }
 
+// Platform-level events (no workspace in context) go to the platform audit log instead.
+let platformLog = null;
+export function setPlatformLogger(fn) {
+  platformLog = fn;
+}
+
 export function logActivity(type, message, { level = 'info', meta = null, userId = null } = {}) {
+  if (!context.getStore()?.wsId) {
+    platformLog?.(type, message, { level, meta, accountId: userId });
+    return;
+  }
   run(
     'INSERT INTO activity(type, level, message, meta, user_id) VALUES(?, ?, ?, ?, ?)',
     type,
@@ -338,4 +412,5 @@ export function logActivity(type, message, { level = 'info', meta = null, userId
 export function housekeeping() {
   run("DELETE FROM seen_events WHERE seen_at < datetime('now', '-3 days')");
   run("DELETE FROM activity WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 days')");
+  run("DELETE FROM ai_drafts WHERE status != 'pending' AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-90 days')");
 }

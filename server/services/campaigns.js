@@ -6,7 +6,9 @@ import { emitOutbound } from './outbound.js';
 import { sendMessage, upsertConversation, recordMessage } from './messaging.js';
 import { engineState } from './monitor.js';
 import { META_SESSION, metaSendTemplate } from './meta.js';
-import { MEDIA_DIR } from './media.js';
+import { mediaDir } from './media.js';
+import { currentWorkspaceId } from '../context.js';
+import { forEachWorkspace } from '../platform.js';
 import { personalise, normalizePhone, toChatId, localParts, withinWindow, randomBetween } from './text.js';
 
 // Safe bulk sender: one message at a time, random gaps, daily caps, quiet hours, opt-out checks
@@ -103,7 +105,7 @@ function loadMedia(media) {
   if (!media) return null;
   if (media.url) return { kind: media.kind, url: media.url, mimetype: media.mimetype, filename: media.filename };
   if (media.path) {
-    const file = path.join(MEDIA_DIR, path.basename(media.path));
+    const file = path.join(mediaDir(), path.basename(media.path));
     if (!fs.existsSync(file)) return null;
     return {
       kind: media.kind,
@@ -165,6 +167,12 @@ async function sendOne(c) {
       next_send_at: new Date(Date.now() + delay).toISOString(),
     });
   } catch (e) {
+    // The contact opted out after the audience was built: a skip, not a delivery failure.
+    if (e?.code === 'OPTED_OUT') {
+      run("UPDATE campaign_recipients SET status = 'skipped', error = 'Opted out' WHERE id = ?", r.id);
+      setCampaign(c.id, { skipped: c.skipped + 1 });
+      return;
+    }
     const retryAfter = e?.body?.retryAfterSeconds;
     if (e?.status === 429 && retryAfter) {
       setCampaign(c.id, {
@@ -198,6 +206,9 @@ function sentToday(c) {
   ).n;
 }
 
+// Campaign ids repeat across workspaces, so "already sending" is tracked per workspace.
+const busyKey = (c) => `${currentWorkspaceId()}:${c.id}`;
+
 export async function campaignTick() {
   const now = nowIso();
   for (const c of all("SELECT * FROM campaigns WHERE status = 'scheduled' AND schedule_at <= ?", now)) {
@@ -206,7 +217,7 @@ export async function campaignTick() {
   }
   const tz = getSettings('general').timezone;
   for (const c of all("SELECT * FROM campaigns WHERE status = 'running'")) {
-    if (busy.has(c.id)) continue;
+    if (busy.has(busyKey(c))) continue;
     if (c.next_send_at && c.next_send_at > now) continue;
     if (c.quiet_start && c.quiet_end && withinWindow(c.quiet_start, c.quiet_end, localParts(tz).minutes)) {
       setCampaign(c.id, { next_send_at: new Date(Date.now() + 60000).toISOString(), last_error: 'Quiet hours — waiting' });
@@ -224,13 +235,14 @@ export async function campaignTick() {
       logActivity('campaign.paused', `Campaign "${c.name}" paused — number not connected`, { level: 'warn' });
       continue;
     }
-    busy.add(c.id);
+    const key = busyKey(c);
+    busy.add(key);
     sendOne(c)
       .catch((e) => logActivity('campaign.error', e.message, { level: 'error' }))
-      .finally(() => busy.delete(c.id));
+      .finally(() => busy.delete(key));
   }
 }
 
 export function startCampaignRunner() {
-  setInterval(() => void campaignTick(), 3000).unref();
+  setInterval(() => forEachWorkspace(() => void campaignTick(), { activeOnly: true }), 3000).unref();
 }

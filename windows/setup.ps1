@@ -21,9 +21,9 @@ docker compose version | Out-Null
 Write-Step 'Preparing .env'
 if (-not (Test-Path '.env')) {
   $text = Get-Content '.env.example' -Raw
-  $text = $text -replace '(?m)^OPENWA_API_KEY=.*$', ('OPENWA_API_KEY=owa_' + (New-Secret 24))
+  $text = $text -replace '(?m)^ENGINE_API_KEY=.*$', ('ENGINE_API_KEY=wbe_' + (New-Secret 24))
   $text = $text -replace '(?m)^WABRIDGE_SECRET=.*$', ('WABRIDGE_SECRET=' + (New-Secret 32))
-  $text = $text -replace '(?m)^OPENWA_API_KEY_PEPPER=.*$', ('OPENWA_API_KEY_PEPPER=' + (New-Secret 24))
+  $text = $text -replace '(?m)^ENGINE_API_KEY_PEPPER=.*$', ('ENGINE_API_KEY_PEPPER=' + (New-Secret 24))
   # UTF-8 without BOM so Docker Compose reads the first line correctly.
   [System.IO.File]::WriteAllText((Join-Path (Get-Location) '.env'), $text, (New-Object System.Text.UTF8Encoding($false)))
   Write-Host 'Created .env with fresh random secrets.' -ForegroundColor Green
@@ -32,7 +32,7 @@ if (-not (Test-Path '.env')) {
 }
 
 Write-Step 'Building and starting WaBridge + WhatsApp engine (first run downloads ~1 GB, takes a few minutes)'
-docker compose up -d --build
+docker compose up -d --build --remove-orphans
 if ($LASTEXITCODE -ne 0) { Write-Host 'docker compose failed - see the messages above.' -ForegroundColor Red; exit 1 }
 
 Write-Step 'Waiting for WaBridge to answer on http://localhost:8080'
@@ -49,5 +49,6 @@ if (-not $ok) {
 }
 
 Write-Host "`nWaBridge is running:  http://localhost:8080" -ForegroundColor Green
-Write-Host 'First visit: create your admin account, then go to WhatsApp numbers -> Add number -> scan the QR.'
+Write-Host 'First visit: create your account (it becomes the Super admin), then go to WhatsApp numbers -> Add number -> scan the QR.'
+Write-Host 'To fix the Super admin login instead, put SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD in .env and run this again.'
 Start-Process 'http://localhost:8080'

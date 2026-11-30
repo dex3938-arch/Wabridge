@@ -23,7 +23,7 @@ export const cleanChatId = (chatId) => {
   return s;
 };
 
-export const toChatId = (phone) => cleanChatId(phone);
+export const toChatId = (phone) => (String(phone).includes('@') ? String(phone) : `${phone}@c.us`);
 
 export function phoneFromChatId(chatId) {
   const s = String(chatId || '');
@@ -70,6 +70,33 @@ export function splitList(s) {
     .split(/[,\n]/)
     .map((x) => x.trim())
     .filter(Boolean);
+}
+
+// ---------- keyword matching (consent words, hand-off words) ----------
+// Case-, width- and punctuation-insensitive: "STOP!", " stop. " and full-width "ＳＴＯＰ" are all "stop".
+// Combining marks are kept because Hindi vowel signs are marks: dropping them turns "रुकें" into "र क".
+export function normalizeText(s) {
+  return String(s ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+const keywordsOf = (list) => [...new Set(splitList(list).map(normalizeText).filter(Boolean))];
+
+/** The keyword the WHOLE message is, or null. "Can I stop by?" is not an opt-out. */
+export function exactKeyword(text, list) {
+  const body = normalizeText(text);
+  if (!body) return null;
+  return keywordsOf(list).find((k) => k === body) || null;
+}
+
+/** The keyword or phrase found as whole words anywhere in the message, or null ("agents" ≠ "agent"). */
+export function containsKeyword(text, list) {
+  const body = ` ${normalizeText(text)} `;
+  if (!body.trim()) return null;
+  return keywordsOf(list).find((k) => body.includes(` ${k} `)) || null;
 }
 
 export const randomBetween = (min, max) => {

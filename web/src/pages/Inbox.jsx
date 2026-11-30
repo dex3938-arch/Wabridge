@@ -26,11 +26,14 @@ import {
   BadgeCheck,
   Download,
   Smartphone,
+  Ban,
+  Pencil,
   Trash2,
+  Lock,
 } from 'lucide-react';
 import { api, fileToBase64, mediaKindFor } from '../lib/api.js';
-import { useLive, useToast, useAuth } from '../lib/app.jsx';
-import { Avatar, Badge, Button, EmptyState, Field, Input, Modal, Select, Spinner, Textarea, Toggle, cx } from '../components/ui.jsx';
+import { useLive, useToast, useAuth, access } from '../lib/app.jsx';
+import { Avatar, Badge, Button, EmptyState, Field, Input, Modal, Select, Spinner, Textarea, Toggle, useConfirm, cx } from '../components/ui.jsx';
 import { chatTime, clock, dayLabel, phonePretty, timeAgo } from '../lib/format.js';
 
 const FILTERS = [
@@ -38,6 +41,7 @@ const FILTERS = [
   { value: 'mine', label: 'Mine', status: 'all', assigned: 'me' },
   { value: 'unassigned', label: 'Unassigned', status: 'all', assigned: 'unassigned' },
   { value: 'pending', label: 'Pending', status: 'pending' },
+  { value: 'drafts', label: 'AI drafts', status: 'all', drafts: true },
   { value: 'closed', label: 'Closed', status: 'closed' },
 ];
 const AUTHOR_LABEL = { bot: 'Auto-reply', ai: 'AI', campaign: 'Campaign', api: 'API', phone: 'From phone' };
@@ -57,7 +61,16 @@ function MessageBubble({ m, isGroup, onDelete }) {
   const isAudio = m.media_path && (['audio', 'voice', 'ptt'].includes(m.type) || String(m.media_mime).startsWith('audio/'));
   const isDoc = !isImage && !isVideo && !isAudio && (m.type === 'document' || m.media_name);
   return (
-    <div className={cx('flex', out ? 'justify-end' : 'justify-start')}>
+    <div className={cx('group/row flex items-center gap-1.5', out ? 'justify-end' : 'justify-start')}>
+      {out && onDelete && (
+        <button
+          onClick={() => onDelete(m.id)}
+          title="Delete message"
+          className="rounded-lg p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-500 group-hover/row:opacity-100 dark:hover:bg-rose-500/10"
+        >
+          <Trash2 className="size-3.5" />
+        </button>
+      )}
       <div
         className={cx(
           'group relative max-w-[min(78%,560px)] rounded-2xl px-3.5 py-2 text-[14.5px] leading-relaxed shadow-sm',
@@ -67,16 +80,6 @@ function MessageBubble({ m, isGroup, onDelete }) {
           m.status === 'failed' && 'from-rose-600 to-rose-700',
         )}
       >
-        {onDelete && (
-          <button
-            type="button"
-            onClick={() => onDelete(m.id)}
-            className="absolute -top-2 -right-2 hidden size-5 items-center justify-center rounded-full bg-slate-800/90 text-white shadow hover:bg-rose-600 group-hover:flex"
-            title="Delete this message"
-          >
-            <X className="size-3" />
-          </button>
-        )}
         {!out && isGroup && m.author && <p className="mb-0.5 text-xs font-bold text-brand-600 dark:text-brand-300">{m.author}</p>}
         {out && AUTHOR_LABEL[m.author] && (
           <p className="mb-0.5 flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-wider text-white/70">
@@ -111,6 +114,15 @@ function MessageBubble({ m, isGroup, onDelete }) {
         </div>
         {m.status === 'failed' && m.error && <p className="mt-1 border-t border-white/20 pt-1 text-xs text-white/90">{m.error}</p>}
       </div>
+      {!out && onDelete && (
+        <button
+          onClick={() => onDelete(m.id)}
+          title="Delete message"
+          className="rounded-lg p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-500 group-hover/row:opacity-100 dark:hover:bg-rose-500/10"
+        >
+          <Trash2 className="size-3.5" />
+        </button>
+      )}
     </div>
   );
 }
@@ -142,6 +154,8 @@ function ConversationItem({ c, active, onClick }) {
             {c.last_direction === 'out' && <span className="text-slate-400">You: </span>}
             {c.last_message || 'No messages yet'}
           </p>
+          {c.pending_drafts > 0 ? <Sparkles className="size-3.5 shrink-0 text-violet-500" title="AI draft waiting for approval" /> : null}
+          {c.opted_out && !c.is_group ? <Ban className="size-3.5 shrink-0 text-rose-500" title="Opted out (sent STOP)" /> : null}
           {c.bot_paused ? <BotOff className="size-3.5 shrink-0 text-amber-500" title="Bot paused" /> : null}
           {c.unread > 0 && <span className="min-w-5 shrink-0 rounded-full bg-brand-600 px-1.5 text-center text-[11px] font-bold text-white tabular-nums">{c.unread}</span>}
         </div>
@@ -190,7 +204,72 @@ function NewChatModal({ open, onClose, numbers, onStarted }) {
   );
 }
 
-function DetailsPanel({ conv, users, onChange, onClose, onClearMessages, onDeleteConversation }) {
+const LEAD_TONE = { hot: 'red', warm: 'amber', cold: 'slate' };
+
+// What the AI picked up from the chat (Settings → AI → Lead capture).
+function LeadBox({ fields }) {
+  let f = {};
+  try {
+    f = typeof fields === 'string' ? JSON.parse(fields || '{}') : fields || {};
+  } catch {
+    f = {};
+  }
+  const rows = [['Needs', f.requirement], ['Budget', f.budget], ['Other number', f.phone_in_chat]].filter(([, v]) => v);
+  if (!f.lead_score && !rows.length) return null;
+  return (
+    <div className="space-y-2 rounded-2xl bg-violet-50/60 p-4 text-sm dark:bg-violet-500/10">
+      <p className="label flex items-center gap-1.5"><Sparkles className="size-3.5 text-violet-500" /> Lead {f.lead_score && <Badge tone={LEAD_TONE[f.lead_score] || 'slate'}>{f.lead_score}</Badge>}</p>
+      {rows.map(([k, v]) => (
+        <p key={k}><span className="text-slate-500">{k}:</span> {v}</p>
+      ))}
+    </div>
+  );
+}
+
+// Owner only: which team members can see this chat. Members with "all chats" are always ticked.
+function SharedWith({ convId }) {
+  const [members, setMembers] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  useEffect(() => {
+    api.get(`/api/conversations/${convId}/access`).then((d) => setMembers(d.members)).catch(() => setMembers([]));
+  }, [convId]);
+  if (!members) return null;
+  const toggle = async (m) => {
+    if (m.chatScope === 'all') return;
+    const next = members.map((x) => (x.id === m.id ? { ...x, shared: !x.shared } : x));
+    setBusy(true);
+    try {
+      await api.put(`/api/conversations/${convId}/access`, { userIds: next.filter((x) => x.shared && x.chatScope !== 'all').map((x) => x.id) });
+      setMembers(next);
+      toast(`${m.name} ${m.shared ? 'can no longer see' : 'can now see'} this chat`);
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="space-y-2 rounded-2xl bg-slate-50 p-4 dark:bg-ink-850">
+      <p className="label flex items-center gap-1.5"><Lock className="size-3.5" /> Shared with</p>
+      {members.length === 0 ? (
+        <p className="text-sm text-slate-500">No teammates yet. Add them in Team.</p>
+      ) : (
+        members.map((m) => (
+          <label key={m.id} className={cx('flex items-center gap-2.5 text-sm', m.chatScope === 'all' ? 'opacity-70' : 'cursor-pointer')}>
+            <input type="checkbox" className="size-4 accent-emerald-600" checked={m.shared} disabled={busy || m.chatScope === 'all'} onChange={() => toggle(m)} />
+            <span className="min-w-0 flex-1 truncate">{m.name} <span className="text-xs text-slate-400 capitalize">· {m.role}</span></span>
+            {m.chatScope === 'all' && <span className="text-[11px] text-slate-400">all chats</span>}
+          </label>
+        ))
+      )}
+    </div>
+  );
+}
+
+function DetailsPanel({ conv, users, onChange, onClose }) {
+  const { user } = useAuth();
+  const { isOwner, isAdmin, viewing } = access(user);
   const [data, setData] = useState(null);
   const [note, setNote] = useState('');
   const [tags, setTags] = useState('');
@@ -226,14 +305,19 @@ function DetailsPanel({ conv, users, onChange, onClose, onClearMessages, onDelet
           <p className="mt-3 font-bold">{conv.name || 'Unknown'}</p>
           <p className="text-sm text-slate-500">{conv.is_group ? 'Group chat' : phonePretty(conv.phone)}</p>
         </div>
-        <Field label="Assigned to">
-          <Select value={conv.assigned_to || ''} onChange={(e) => onChange({ assignedTo: e.target.value ? Number(e.target.value) : null })}>
-            <option value="">Unassigned</option>
-            {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-          </Select>
+        <Field label="Assigned to" hint={isOwner ? 'Assigning also shares the chat with that person.' : undefined}>
+          {isOwner ? (
+            <Select value={conv.assigned_to || ''} onChange={(e) => onChange({ assignedTo: e.target.value ? Number(e.target.value) : null })}>
+              <option value="">Unassigned</option>
+              {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+            </Select>
+          ) : (
+            <p className="text-sm font-medium">{conv.assignee_name || 'Unassigned'}</p>
+          )}
         </Field>
+        {isOwner && <SharedWith convId={conv.id} />}
         <Toggle checked={!conv.bot_paused} onChange={(v) => onChange({ botPaused: !v })} label="Automations & AI" description="Auto-replies for this chat. Pause it while a person handles the customer." />
-        {data?.contact && (
+        {data?.contact && isAdmin && !viewing && (
           <>
             <div>
               <p className="label flex items-center gap-1.5"><Tag className="size-3.5" /> Tags</p>
@@ -242,9 +326,10 @@ function DetailsPanel({ conv, users, onChange, onClose, onClearMessages, onDelet
                 <Button size="sm" variant="secondary" onClick={saveTags}>Save</Button>
               </div>
             </div>
+            <LeadBox fields={data.contact.fields} />
             <div className="space-y-3 rounded-2xl bg-slate-50 p-4 dark:bg-ink-850">
               <Toggle checked={Boolean(data.contact.opted_in) && !data.contact.opted_out} onChange={(v) => consent('optedIn', v)} label="Opted in" description="Agreed to receive campaigns." />
-              <Toggle checked={Boolean(data.contact.opted_out)} onChange={(v) => consent('optedOut', v)} label="Opted out" description="Never include in campaigns." />
+              <Toggle checked={Boolean(data.contact.opted_out)} onChange={(v) => consent('optedOut', v)} label="Opted out" description="Nothing is sent to them: no campaigns, bot, AI, agent or API messages." />
             </div>
           </>
         )}
@@ -261,30 +346,6 @@ function DetailsPanel({ conv, users, onChange, onClose, onClearMessages, onDelet
             ))}
           </ul>
         </div>
-        <div className="border-t border-slate-100 pt-5 dark:border-ink-800">
-          <p className="label flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
-            <Trash2 className="size-3.5" /> Manage chat
-          </p>
-          <div className="mt-3 space-y-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              className="w-full justify-center text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30"
-              icon={Trash2}
-              onClick={onClearMessages}
-            >
-              Clear chat history
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="w-full justify-center text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400"
-              onClick={onDeleteConversation}
-            >
-              Delete conversation
-            </Button>
-          </div>
-        </div>
       </div>
     </aside>
   );
@@ -294,7 +355,9 @@ export default function Inbox() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { seesAll, viewing } = access(user);
   const toast = useToast();
+  const confirm = useConfirm();
   const [filter, setFilter] = useState('open');
   const [q, setQ] = useState('');
   const [numberFilter, setNumberFilter] = useState('');
@@ -311,6 +374,9 @@ export default function Inbox() {
   const [attachment, setAttachment] = useState(null);
   const [sending, setSending] = useState(false);
   const [drafting, setDrafting] = useState(false);
+  const [draft, setDraft] = useState(null);
+  const [draftBusy, setDraftBusy] = useState('');
+  const [editingDraft, setEditingDraft] = useState(null);
   const [showDetails, setShowDetails] = useState(() => window.innerWidth >= 1280);
   const [showNew, setShowNew] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
@@ -322,6 +388,7 @@ export default function Inbox() {
   const loadList = useCallback(async () => {
     const params = new URLSearchParams({ status: f.status });
     if (f.assigned) params.set('assigned', f.assigned);
+    if (f.drafts) params.set('drafts', '1');
     if (q) params.set('q', q);
     if (numberFilter) params.set('sessionId', numberFilter);
     try {
@@ -353,10 +420,13 @@ export default function Inbox() {
     let cancelled = false;
     setLoadingMsgs(true);
     setMessages([]);
+    setDraft(null);
+    setEditingDraft(null);
     Promise.all([api.get(`/api/conversations/${activeId}`), api.get(`/api/conversations/${activeId}/messages`)])
       .then(([c, m]) => {
         if (cancelled) return;
         setConv(c.conversation);
+        setDraft(c.draft || null);
         setMessages(m.messages);
         if (c.conversation.unread) {
           api.post(`/api/conversations/${activeId}/read`).catch(() => {});
@@ -383,6 +453,7 @@ export default function Inbox() {
       const matches =
         (f.status === 'all' || conversation.status === f.status) &&
         (!f.assigned || (f.assigned === 'me' ? conversation.assigned_to === user.id : !conversation.assigned_to)) &&
+        (!f.drafts || conversation.pending_drafts > 0) &&
         (!numberFilter || conversation.session_id === numberFilter);
       const updated = conversation.id === activeId ? { ...conversation, unread: 0 } : conversation;
       return matches ? [updated, ...rest] : rest;
@@ -397,9 +468,72 @@ export default function Inbox() {
     if (d.conversationId === activeId) setMessages((ms) => ms.map((m) => (m.id === d.id ? { ...m, status: d.status, error: d.error ?? m.error } : m)));
   });
   useLive('conversation', (c) => {
-    setList((l) => l.map((x) => (x.id === c.id ? { ...x, ...c } : x)));
+    if (f.drafts) {
+      // The AI drafts view is a queue: chats join when a draft arrives and leave once it is handled.
+      setList((l) => (c.pending_drafts > 0 ? (l.some((x) => x.id === c.id) ? l.map((x) => (x.id === c.id ? { ...x, ...c } : x)) : [c, ...l]) : l.filter((x) => x.id !== c.id)));
+    } else {
+      setList((l) => l.map((x) => (x.id === c.id ? { ...x, ...c } : x)));
+    }
     if (c.id === activeId) setConv((old) => ({ ...old, ...c }));
   });
+  // The owner shared or un-shared chats with me: refresh the list (and leave a chat I lost).
+  useLive('access', (d) => {
+    if (!d?.userIds?.includes(user.id)) return;
+    loadList();
+    if (activeId) api.get(`/api/conversations/${activeId}`).catch(() => navigate('/inbox'));
+  });
+  useLive('draft', (d) => {
+    if (d.conversationId !== activeId) return;
+    setDraft(d.draft);
+    if (!d.draft || d.draft.id !== editingDraft) setEditingDraft(null);
+  });
+  useLive('conversation.deleted', (d) => {
+    if (!d?.id) return;
+    setList((l) => l.filter((x) => x.id !== d.id));
+    if (d.id === activeId) {
+      setConv(null);
+      setMessages([]);
+      navigate('/inbox');
+    }
+  });
+
+  const deleteMessage = async (msgId) => {
+    if (!activeId) return;
+    try {
+      await api.del(`/api/conversations/${activeId}/messages/${msgId}`);
+      setMessages((ms) => ms.filter((m) => m.id !== msgId));
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+
+  const clearMessages = async () => {
+    if (!activeId) return;
+    if (!(await confirm({ title: 'Clear chat history?', description: 'Removes all stored messages in this thread inside WaBridge.', confirmLabel: 'Clear chat', danger: true }))) return;
+    try {
+      const out = await api.del(`/api/conversations/${activeId}/messages`);
+      setMessages([]);
+      if (out.conversation) setConv(out.conversation);
+      toast('Chat history cleared');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+
+  const deleteConversation = async () => {
+    if (!activeId) return;
+    if (!(await confirm({ title: 'Delete conversation?', description: 'Deletes this chat thread, its messages, drafts, and notes from WaBridge.', confirmLabel: 'Delete chat', danger: true }))) return;
+    try {
+      await api.del(`/api/conversations/${activeId}`);
+      setList((l) => l.filter((x) => x.id !== activeId));
+      setConv(null);
+      setMessages([]);
+      navigate('/inbox');
+      toast('Conversation deleted');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
 
   const update = async (patch) => {
     try {
@@ -414,8 +548,46 @@ export default function Inbox() {
     }
   };
 
+  // AI drafts: send as-is, edit in the composer (sent through the same draft), or discard.
+  const sendDraft = async (override) => {
+    if (!draft) return;
+    setDraftBusy('send');
+    try {
+      await api.post(`/api/conversations/${activeId}/drafts/${draft.id}/send`, override === undefined ? {} : { text: override });
+      setDraft(null);
+      setEditingDraft(null);
+      return true;
+    } catch (e) {
+      toast(e.message, 'error');
+      return false;
+    } finally {
+      setDraftBusy('');
+    }
+  };
+  const editDraft = () => {
+    setText(draft.body);
+    setEditingDraft(draft.id);
+  };
+  const discardDraft = async () => {
+    setDraftBusy('discard');
+    try {
+      await api.post(`/api/conversations/${activeId}/drafts/${draft.id}/discard`);
+      setDraft(null);
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setDraftBusy('');
+    }
+  };
+
   const send = async () => {
     if ((!text.trim() && !attachment) || sending) return;
+    if (editingDraft && draft?.id === editingDraft && !attachment) {
+      setSending(true);
+      if (await sendDraft(text.trim())) setText('');
+      setSending(false);
+      return;
+    }
     setSending(true);
     try {
       let media;
@@ -444,48 +616,11 @@ export default function Inbox() {
       const out = await api.post(`/api/conversations/${activeId}/ai-draft`);
       if (out.text) setText(out.text);
       else toast('AI had nothing to suggest for this chat.', 'info');
+      if (out.needsHuman) toast('The AI thinks a person should answer this one — check before sending.', 'info');
     } catch (e) {
       toast(e.message, 'error');
     } finally {
       setDrafting(false);
-    }
-  };
-
-  const deleteMessage = async (msgId) => {
-    if (!window.confirm('Delete this message from chat history?')) return;
-    try {
-      await api.delete(`/api/conversations/${activeId}/messages/${msgId}`);
-      setMessages((prev) => prev.filter((m) => m.id !== msgId));
-      toast('Message deleted');
-      loadList();
-    } catch (e) {
-      toast(e.message, 'error');
-    }
-  };
-
-  const clearMessages = async () => {
-    if (!activeId) return;
-    if (!window.confirm('Are you sure you want to delete all messages in this chat history? This cannot be undone.')) return;
-    try {
-      await api.delete(`/api/conversations/${activeId}/messages`);
-      setMessages([]);
-      toast('Chat history cleared');
-      loadList();
-    } catch (e) {
-      toast(e.message, 'error');
-    }
-  };
-
-  const deleteConversation = async () => {
-    if (!activeId) return;
-    if (!window.confirm('Are you sure you want to permanently delete this entire conversation?')) return;
-    try {
-      await api.delete(`/api/conversations/${activeId}`);
-      toast('Conversation deleted');
-      navigate('/inbox');
-      loadList();
-    } catch (e) {
-      toast(e.message, 'error');
     }
   };
 
@@ -515,7 +650,8 @@ export default function Inbox() {
   }, [messages]);
 
   const number = numbers.find((n) => n.id === conv?.session_id);
-  const canSend = conv && (conv.channel === 'meta' || number?.status === 'ready');
+  const optedOut = Boolean(conv?.opted_out) && !conv?.is_group;
+  const canSend = conv && (conv.channel === 'meta' || number?.status === 'ready') && !optedOut;
 
   return (
     <div className="flex h-full">
@@ -524,7 +660,7 @@ export default function Inbox() {
         <div className="space-y-3 border-b border-slate-100 p-4 dark:border-ink-800">
           <div className="flex items-center justify-between">
             <h1 className="text-xl font-extrabold tracking-tight">Inbox</h1>
-            <Button size="sm" icon={Plus} onClick={() => setShowNew(true)}>New</Button>
+            {seesAll && !viewing && <Button size="sm" icon={Plus} onClick={() => setShowNew(true)}>New</Button>}
           </div>
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
@@ -532,7 +668,7 @@ export default function Inbox() {
           </div>
           <div className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5">
             {FILTERS.map((x) => {
-              const count = { open: counts.open, mine: counts.mine, unassigned: counts.unassigned, pending: counts.pending, closed: null }[x.value];
+              const count = { open: counts.open, mine: counts.mine, unassigned: counts.unassigned, pending: counts.pending, drafts: counts.drafts, closed: null }[x.value];
               return (
                 <button key={x.value} onClick={() => setFilter(x.value)}
                   className={cx('shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition', filter === x.value ? 'bg-ink-900 text-white dark:bg-white dark:text-ink-900' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-ink-800 dark:text-slate-300')}>
@@ -552,7 +688,7 @@ export default function Inbox() {
           {loadingList ? (
             <div className="flex justify-center py-10"><Spinner /></div>
           ) : list.length === 0 ? (
-            <EmptyState icon={MessageSquareDashed} title="No conversations" description={filter === 'open' ? 'New WhatsApp messages land here instantly. Tip: use “Sync chats” on a connected number to import recent chats.' : 'Nothing in this view.'} />
+            <EmptyState icon={MessageSquareDashed} title="No conversations" description={!seesAll ? 'You only see chats the owner shares with you. None are shared yet.' : filter === 'open' ? 'New WhatsApp messages land here instantly. Tip: use “Sync chats” on a connected number to import recent chats.' : 'Nothing in this view.'} />
           ) : (
             list.map((c) => <ConversationItem key={c.id} c={c} active={c.id === activeId} onClick={() => navigate(`/inbox/${c.id}`)} />)
           )}
@@ -563,7 +699,7 @@ export default function Inbox() {
       <section className={cx('min-w-0 flex-1 flex-col', activeId ? 'flex' : 'hidden md:flex')}>
         {!activeId ? (
           <div className="chat-wallpaper flex h-full items-center justify-center">
-            <EmptyState icon={MessageSquareDashed} title="Pick a conversation" description="Choose a chat on the left, or start a new one. Replies go out from the number the customer wrote to." action={<Button icon={Plus} onClick={() => setShowNew(true)}>New conversation</Button>} />
+            <EmptyState icon={MessageSquareDashed} title="Pick a conversation" description="Choose a chat on the left, or start a new one. Replies go out from the number the customer wrote to." action={seesAll && !viewing ? <Button icon={Plus} onClick={() => setShowNew(true)}>New conversation</Button> : null} />
           </div>
         ) : (
           <>
@@ -584,6 +720,14 @@ export default function Inbox() {
               ) : (
                 <Button size="sm" variant="secondary" icon={CheckCircle2} onClick={() => update({ status: 'closed' })}>Close</Button>
               )}
+              {seesAll && !viewing && (
+                <>
+                  <Button size="sm" variant="ghost" onClick={clearMessages} title="Clear messages" className="hidden sm:inline-flex text-slate-500 hover:text-rose-600">Clear</Button>
+                  <button onClick={deleteConversation} title="Delete conversation" className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10">
+                    <Trash2 className="size-4" />
+                  </button>
+                </>
+              )}
               <button onClick={() => setShowDetails((v) => !v)} className="hidden rounded-lg p-2 text-slate-500 hover:bg-slate-100 sm:block dark:hover:bg-ink-800" title="Details">
                 {showDetails ? <PanelRightClose className="size-4.5" /> : <PanelRightOpen className="size-4.5" />}
               </button>
@@ -601,16 +745,42 @@ export default function Inbox() {
                       <span className="rounded-full bg-white/90 px-3 py-1 text-[11px] font-semibold text-slate-500 shadow-sm ring-1 ring-slate-200/60 dark:bg-ink-800 dark:text-slate-300 dark:ring-ink-700">{m.divider}</span>
                     </div>
                   ) : (
-                    <MessageBubble key={m.id} m={m} isGroup={Boolean(conv?.is_group)} onDelete={deleteMessage} />
+                    <MessageBubble key={m.id} m={m} isGroup={Boolean(conv?.is_group)} onDelete={seesAll && !viewing ? deleteMessage : null} />
                   ),
                 )
               )}
             </div>
 
             <footer className="relative border-t border-slate-200 bg-white p-3 sm:px-5 dark:border-ink-800 dark:bg-ink-900">
-              {!canSend && conv && (
+              {optedOut ? (
+                <p className="mb-2 flex items-center gap-2 rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800 dark:bg-rose-500/10 dark:text-rose-200">
+                  <Ban className="size-3.5 shrink-0" /> This contact sent STOP. Nothing can be sent to them — by you, the bot, the AI, campaigns or the API — until they reply START.
+                </p>
+              ) : !canSend && conv && (
                 <p className="mb-2 rounded-xl bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
                   This number is not connected right now. <Link to="/numbers" className="underline">Reconnect it</Link> to reply.
+                </p>
+              )}
+              {draft && !optedOut && editingDraft !== draft.id && (
+                <div className="mb-2 rounded-2xl border border-violet-200 bg-violet-50/70 p-3 dark:border-violet-500/25 dark:bg-violet-500/10">
+                  <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs font-bold text-violet-800 dark:text-violet-200">
+                    <Sparkles className="size-3.5" /> AI suggestion
+                    <Badge tone={draft.confidence === 'high' ? 'green' : draft.confidence === 'medium' ? 'blue' : 'amber'}>{draft.confidence} confidence</Badge>
+                    {draft.needs_human ? <Badge tone="amber">Wants a person</Badge> : null}
+                  </div>
+                  <p className="text-sm whitespace-pre-wrap text-slate-800 dark:text-slate-100">{draft.body}</p>
+                  {draft.error && <p className="mt-1.5 text-xs font-medium text-rose-600 dark:text-rose-300">Last attempt failed: {draft.error}</p>}
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <Button size="sm" icon={Send} onClick={() => sendDraft()} loading={draftBusy === 'send'} disabled={!canSend || Boolean(draftBusy)}>Send</Button>
+                    <Button size="sm" variant="secondary" icon={Pencil} onClick={editDraft} disabled={Boolean(draftBusy)}>Edit</Button>
+                    <Button size="sm" variant="ghost" icon={Trash2} onClick={discardDraft} loading={draftBusy === 'discard'} disabled={Boolean(draftBusy)}>Discard</Button>
+                  </div>
+                </div>
+              )}
+              {editingDraft && draft?.id === editingDraft && (
+                <p className="mb-2 flex items-center gap-2 text-xs font-semibold text-violet-700 dark:text-violet-300">
+                  <Pencil className="size-3.5" /> Editing the AI suggestion — Enter sends it.
+                  <button onClick={() => { setEditingDraft(null); setText(''); }} className="underline">Cancel</button>
                 </p>
               )}
               {(slashMatches.length > 0 || showTemplates) && (
@@ -656,7 +826,7 @@ export default function Inbox() {
                     if (e.key === 'Escape') setShowTemplates(false);
                   }}
                   rows={Math.min(6, Math.max(1, text.split('\n').length))}
-                  placeholder={canSend ? 'Type a message…  ( / for templates, Shift+Enter for new line )' : 'Number not connected'}
+                  placeholder={canSend ? 'Type a message…  ( / for templates, Shift+Enter for new line )' : optedOut ? 'Contact opted out' : 'Number not connected'}
                   disabled={!canSend}
                   className="input max-h-40 min-h-11 flex-1 resize-none py-2.5"
                 />
@@ -672,14 +842,7 @@ export default function Inbox() {
       {activeId && conv && showDetails && (
         <div className="fixed inset-0 z-30 flex justify-end bg-slate-950/40 xl:static xl:z-auto xl:bg-transparent" onClick={(e) => e.target === e.currentTarget && setShowDetails(false)}>
           <div className="h-full w-[min(360px,90vw)] xl:w-80">
-            <DetailsPanel
-              conv={conv}
-              users={users}
-              onChange={update}
-              onClose={() => setShowDetails(false)}
-              onClearMessages={clearMessages}
-              onDeleteConversation={deleteConversation}
-            />
+            <DetailsPanel conv={conv} users={users} onChange={update} onClose={() => setShowDetails(false)} />
           </div>
         </div>
       )}

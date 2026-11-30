@@ -1,14 +1,22 @@
 import { Router } from 'express';
 import { all, get, run, logActivity } from '../db.js';
 import { requireAdmin } from '../auth.js';
-import { engine } from '../services/openwa.js';
+import { engine } from '../services/engine.js';
 import { ensureWebhook, forgetSession, engineState, tick } from '../services/monitor.js';
 import { upsertConversation } from '../services/messaging.js';
 import { metaConfig, metaReady, META_SESSION } from '../services/meta.js';
 import { normalizePhone, isGroupChat } from '../services/text.js';
+import { currentWorkspaceId } from '../context.js';
+import { assignSession, forgetSessionOwner, sessionWorkspace, workspaceSessionIds } from '../platform.js';
 
 const r = Router();
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
+
+// A workspace only ever sees and controls its own numbers.
+r.param('id', (req, res, next, id) => {
+  if (id === META_SESSION || sessionWorkspace(id) === currentWorkspaceId()) return next();
+  next(bad('Number not found.', 404));
+});
 
 function todayCounts() {
   const rows = all(
@@ -38,11 +46,13 @@ r.get('/', async (req, res) => {
     engineError = e.message;
     sessions = engineState.sessions || [];
   }
+  const own = new Set(workspaceSessionIds(currentWorkspaceId()));
+  sessions = sessions.filter((s) => own.has(s.id));
   const meta = Object.fromEntries(all('SELECT * FROM numbers').map((n) => [n.session_id, n]));
   const counts = todayCounts();
   const list = sessions.map((s) => ({
     id: s.id,
-    channel: s.channel || 'whatsapp',
+    channel: 'whatsapp',
     name: s.name,
     status: s.status,
     phone: s.phone,
@@ -80,7 +90,9 @@ r.post('/', requireAdmin, async (req, res) => {
     .replace(/^-+|-+$/g, '')
     .slice(0, 50);
   if (slug.length < 3) throw bad('Name must be at least 3 letters or numbers.');
-  const session = await engine.createSession(slug, proxyUrl?.trim() || undefined);
+  // Engine session names are shared by every workspace, so each one carries its workspace number.
+  const session = await engine.createSession(`w${currentWorkspaceId()}-${slug}`, proxyUrl?.trim() || undefined);
+  assignSession(session.id, currentWorkspaceId());
   run(
     'INSERT OR REPLACE INTO numbers(session_id, label, daily_limit) VALUES(?, ?, ?)',
     session.id,
@@ -91,7 +103,7 @@ r.post('/', requireAdmin, async (req, res) => {
   const started = await engine.startSession(session.id);
   logActivity('session.created', `Number "${label || slug}" added`, { userId: req.user.id, meta: { sessionId: session.id } });
   void tick();
-  res.json({ session: { id: session.id, sessionId: session.id, ...session, ...(started || {}) } });
+  res.json({ session: started || session });
 });
 
 r.patch('/:id', requireAdmin, async (req, res) => {
@@ -126,13 +138,14 @@ r.post('/:id/restart', requireAdmin, async (req, res) => {
 r.delete('/:id', requireAdmin, async (req, res) => {
   await engine.deleteSession(req.params.id);
   run('DELETE FROM numbers WHERE session_id = ?', req.params.id);
+  forgetSessionOwner(req.params.id);
   forgetSession(req.params.id);
   logActivity('session.deleted', 'Number removed', { level: 'warn', userId: req.user.id, meta: { sessionId: req.params.id } });
   void tick();
   res.json({ ok: true });
 });
 
-r.get('/:id/qr', async (req, res) => {
+r.get('/:id/qr', requireAdmin, async (req, res) => {
   try {
     res.json(await engine.getQr(req.params.id));
   } catch (e) {
@@ -148,7 +161,7 @@ r.post('/:id/pairing-code', requireAdmin, async (req, res) => {
 });
 
 // Pull the most recent chats from WhatsApp into the inbox.
-r.post('/:id/sync-chats', async (req, res) => {
+r.post('/:id/sync-chats', requireAdmin, async (req, res) => {
   const chats = await engine.chats(req.params.id, Number(req.body?.limit) || 50);
   let imported = 0;
   for (const c of chats || []) {
@@ -170,10 +183,10 @@ r.post('/:id/sync-chats', async (req, res) => {
   res.json({ imported });
 });
 
-r.get('/:id/groups', async (req, res) => res.json(await engine.groups(req.params.id)));
+r.get('/:id/groups', requireAdmin, async (req, res) => res.json(await engine.groups(req.params.id)));
 
 // Bulk "is this number on WhatsApp?" check (max 50 per call to stay gentle).
-r.post('/:id/check', async (req, res) => {
+r.post('/:id/check', requireAdmin, async (req, res) => {
   const phones = (req.body?.phones || []).map((p) => normalizePhone(p)).filter(Boolean).slice(0, 50);
   const results = [];
   for (const p of phones) {

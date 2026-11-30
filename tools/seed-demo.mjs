@@ -45,7 +45,7 @@ first.forEach((f, i) => {
 function conv(i, session, status, assigned, msgs, unread = 0) {
   const phone = phoneOf(i);
   const name = get('SELECT name FROM contacts WHERE phone = ?', phone).name;
-  run('INSERT OR IGNORE INTO conversations(channel, session_id, chat_id, phone, name, status, assigned_to, backfilled, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?)', 'openwa', session, `${phone}@c.us`, phone, name, status, assigned, iso(3000));
+  run('INSERT OR IGNORE INTO conversations(channel, session_id, chat_id, phone, name, status, assigned_to, backfilled, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?)', 'whatsapp', session, `${phone}@c.us`, phone, name, status, assigned, iso(3000));
   const c = get('SELECT id FROM conversations WHERE session_id = ? AND chat_id = ?', session, `${phone}@c.us`);
   let last;
   for (const [mins, dir, body, author, st] of msgs) {
@@ -105,7 +105,7 @@ for (let d = 13; d >= 1; d--) {
   for (let k = 0; k < n; k++) {
     const i = 8 + ((d * 5 + k) % 30);
     const session = k % 2 ? 'demo-sales' : 'demo-support';
-    run("INSERT OR IGNORE INTO conversations(channel, session_id, chat_id, phone, name, status, backfilled, last_at, last_message, last_direction) VALUES('openwa', ?, ?, ?, ?, 'closed', 1, ?, 'Thank you!', 'in')", session, `${phoneOf(i)}@c.us`, phoneOf(i), get('SELECT name FROM contacts WHERE phone = ?', phoneOf(i)).name, iso(d * 1440 + 60));
+    run("INSERT OR IGNORE INTO conversations(channel, session_id, chat_id, phone, name, status, backfilled, last_at, last_message, last_direction) VALUES('whatsapp', ?, ?, ?, ?, 'closed', 1, ?, 'Thank you!', 'in')", session, `${phoneOf(i)}@c.us`, phoneOf(i), get('SELECT name FROM contacts WHERE phone = ?', phoneOf(i)).name, iso(d * 1440 + 60));
     const c = get('SELECT id FROM conversations WHERE session_id = ? AND chat_id = ?', session, `${phoneOf(i)}@c.us`);
     run("INSERT INTO messages(conversation_id, direction, body, status, created_at) VALUES(?, 'in', 'Hi, is this available?', 'received', ?)", c.id, iso(d * 1440 + 200 + k * 9));
     run("INSERT INTO messages(conversation_id, direction, body, status, author, created_at) VALUES(?, 'out', 'Yes it is! Sharing details now.', 'read', ?, ?)", c.id, k % 3 ? 'agent' : 'ai', iso(d * 1440 + 196 + k * 9));
@@ -138,7 +138,7 @@ run(`INSERT INTO settings(key, value) VALUES('ai', ?) ON CONFLICT(key) DO UPDATE
 
 // campaigns
 const audience = JSON.stringify({ tags: ['diwali-2026'], match: 'any' });
-run("INSERT INTO campaigns(name, channel, session_id, body, audience, status, min_delay, max_delay, daily_cap, quiet_start, quiet_end, total, sent, failed, skipped, started_at, next_send_at, created_at) VALUES('Diwali festive offer', 'openwa', 'demo-sales', ?, ?, 'running', 25, 70, 150, NULL, NULL, 240, 162, 2, 9, ?, ?, ?)",
+run("INSERT INTO campaigns(name, channel, session_id, body, audience, status, min_delay, max_delay, daily_cap, quiet_start, quiet_end, total, sent, failed, skipped, started_at, next_send_at, created_at) VALUES('Diwali festive offer', 'whatsapp', 'demo-sales', ?, ?, 'running', 25, 70, 150, NULL, NULL, 240, 162, 2, 9, ?, ?, ?)",
   '{Hi|Hello} {{first_name}} 🪔\n\nOur *Diwali collection* is here — 20% off on sarees and kurta sets till Sunday.\n\nReply with a product code for photos.\nReply STOP to unsubscribe.', audience, iso(300), new Date(Date.now() + 38000).toISOString(), iso(320));
 const camp = get("SELECT id FROM campaigns WHERE name = 'Diwali festive offer'").id;
 for (let i = 0; i < 40; i++) {
@@ -148,8 +148,8 @@ for (let i = 0; i < 40; i++) {
   run('INSERT OR IGNORE INTO campaign_recipients(campaign_id, phone, name, status, error, sent_at) VALUES(?, ?, ?, ?, ?, ?)', camp, phoneOf(who), get('SELECT name FROM contacts WHERE phone = ?', phoneOf(who)).name, st,
     st === 'failed' ? 'Number is not on WhatsApp' : st === 'skipped' ? 'Opted out' : null, st === 'sent' ? iso(5 + i * 3) : null);
 }
-run("INSERT INTO campaigns(name, channel, session_id, body, audience, status, total, sent, failed, skipped, started_at, finished_at, created_at) VALUES('New arrivals — October', 'openwa', 'demo-sales', 'Hi {{first_name}}, fresh cotton kurtis just landed 🌿', ?, 'completed', 180, 174, 1, 5, ?, ?, ?)", JSON.stringify({ tags: ['new-arrivals'] }), iso(8 * 1440), iso(7 * 1440), iso(8 * 1440 + 30));
-run("INSERT INTO campaigns(name, channel, session_id, body, audience, status, total, sent, failed, skipped, schedule_at, created_at) VALUES('Weekend flash sale', 'openwa', 'demo-sales', 'Weekend only: buy 2 get 1 free 🎉', ?, 'scheduled', 210, 0, 0, 0, ?, ?)", JSON.stringify({ tags: ['vip'] }), new Date(Date.now() + 2 * 86400000).toISOString(), iso(60));
+run("INSERT INTO campaigns(name, channel, session_id, body, audience, status, total, sent, failed, skipped, started_at, finished_at, created_at) VALUES('New arrivals — October', 'whatsapp', 'demo-sales', 'Hi {{first_name}}, fresh cotton kurtis just landed 🌿', ?, 'completed', 180, 174, 1, 5, ?, ?, ?)", JSON.stringify({ tags: ['new-arrivals'] }), iso(8 * 1440), iso(7 * 1440), iso(8 * 1440 + 30));
+run("INSERT INTO campaigns(name, channel, session_id, body, audience, status, total, sent, failed, skipped, schedule_at, created_at) VALUES('Weekend flash sale', 'whatsapp', 'demo-sales', 'Weekend only: buy 2 get 1 free 🎉', ?, 'scheduled', 210, 0, 0, 0, ?, ?)", JSON.stringify({ tags: ['vip'] }), new Date(Date.now() + 2 * 86400000).toISOString(), iso(60));
 
 // activity
 for (const [mins, level, type, msg] of [
