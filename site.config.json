@@ -1,12 +1,12 @@
 {
-  "siteUrl": "https://wabridge-app.vercel.app",
+  "siteUrl": "https://wabridge-3253.onrender.com",
   "siteName": "WaBridge",
   "publisher": "WaBridge",
   "email": "dex3938@gmail.com",
   "whatsapp": "",
   "appUrl": "/app",
   "githubUrl": "https://github.com/dex3938-arch/Wabridge",
-  "leadEndpoint": "https://wabridge-app.vercel.app/api/public/leads",
+  "leadEndpoint": "https://wabridge-3253.onrender.com/api/public/leads",
   "locale": "en_IN",
   "country": "IN"
 }
