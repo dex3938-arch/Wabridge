@@ -95,7 +95,7 @@ function App() {
     await api.post('/api/auth/logout').catch(() => {});
     disconnectLive();
     setUser(null);
-    navigate('/login');
+    window.location.href = '/';
   };
   if (state.user && !active) return <WorkspaceOnHold user={state.user} onSignOut={signOut} />;
 
