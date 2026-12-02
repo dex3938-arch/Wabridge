@@ -87,7 +87,7 @@ function App() {
   const active = state.user && (state.user.workspaceStatus === 'active' || state.user.viewing);
   useEffect(() => {
     if (active) connectLive();
-  }, [active]);
+  }, [active, state.user?.id, state.user?.viewing?.id]);
 
   if (state.loading) return <Loading />;
   const setUser = (user) => {
@@ -122,7 +122,7 @@ function App() {
               )
             }
           />
-          <Route element={state.user ? <Layout /> : <Navigate to="/login" replace />}>
+          <Route element={state.user ? <Layout key={`${state.user.id}:${state.user.viewing?.id || 0}`} /> : <Navigate to="/login" replace />}>
             <Route index element={<Home />} />
             <Route path="platform" element={<SuperAdminOnly><Platform /></SuperAdminOnly>} />
             <Route path="inbox" element={<Inbox />} />

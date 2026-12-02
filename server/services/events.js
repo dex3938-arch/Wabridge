@@ -1,7 +1,7 @@
 import { all } from '../db.js';
 import { currentWorkspaceId } from '../context.js';
 import { seesAllChats, isAdminLike } from '../access.js';
-import { getAccount } from '../platform.js';
+import { getAccount, getWorkspace } from '../platform.js';
 
 // Server-Sent Events hub: pushes live updates (new messages, session status, campaign progress)
 // to signed-in dashboard tabs. An event only reaches tabs of the workspace it happened in, and an
@@ -52,7 +52,8 @@ function refreshClient(client) {
   client.version = version;
   if (!client.user.viewing) {
     const acc = getAccount(client.user.id);
-    if (!acc || !acc.active || acc.workspace_id !== client.wsId) {
+    const ws = acc ? getWorkspace(client.wsId) : null;
+    if (!acc || !acc.active || acc.workspace_id !== client.wsId || ws?.status !== 'active') {
       clients.delete(client);
       client.res.end();
       return false;

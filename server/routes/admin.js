@@ -239,8 +239,8 @@ team.put('/:id', requireOwner, (req, res) => {
     active: active === undefined ? undefined : Boolean(active),
     password: password || undefined,
   });
-  // Role, chat access and on/off all change what this person's open tabs may receive.
-  if (chatScope !== undefined || role !== undefined || active !== undefined) {
+  // Role, chat access, password and on/off all change what this person's open tabs may receive.
+  if (chatScope !== undefined || role !== undefined || active !== undefined || password !== undefined) {
     chatSharingChanged(currentWorkspaceId());
     broadcast('access', { userIds: [u.id] });
   }

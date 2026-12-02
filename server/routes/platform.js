@@ -4,6 +4,7 @@ import { withWorkspace } from '../context.js';
 import { issueSession } from '../auth.js';
 import { config } from '../config.js';
 import { engineState } from '../services/monitor.js';
+import { chatSharingChanged } from '../services/events.js';
 import {
   pall,
   pget,
@@ -142,6 +143,7 @@ r.patch('/workspaces/:id', (req, res) => {
     if (!['active', 'suspended'].includes(status)) throw bad('Status must be "active" or "suspended".');
     if (status === 'suspended' && ws.id === req.user.workspaceId) throw bad('You cannot suspend your own workspace.');
     setWorkspaceStatus(ws.id, status, status === 'suspended' ? String(reason || '').slice(0, 300) || null : null);
+    chatSharingChanged(ws.id);
     const verb = status === 'active' ? (ws.status === 'pending' ? 'approved' : 're-activated') : 'suspended';
     audit(`workspace.${verb}`, `${ws.name} ${verb}${reason ? `: ${reason}` : ''}`, { accountId: req.user.id, workspaceId: ws.id });
   }
@@ -187,6 +189,7 @@ r.post('/accounts/:id/password', (req, res) => {
   const password = String(req.body?.password || '');
   if (password.length < 8) throw bad('Password must be at least 8 characters.');
   updateAccount(acc.id, { password });
+  chatSharingChanged(acc.workspace_id);
   audit('account.password_reset', `Super admin set a new password for ${acc.email}`, { accountId: req.user.id, workspaceId: acc.workspace_id });
   res.json({ ok: true });
 });

@@ -60,12 +60,12 @@ export function getSessionDir(sessionId) {
 }
 
 // Session lifecycle: start or resume a Baileys session
-export async function startSession(sessionId) {
+export async function startSession(sessionId, { force = false } = {}) {
   if (!sessionId) throw new Error('sessionId is required');
 
-  // If already running or connecting, reuse it
+  // If already running or connecting (and not an explicit restart), reuse it
   const existing = activeSessions.get(sessionId);
-  if (existing && (existing.status === 'ready' || existing.status === 'connecting' || existing.status === 'qr_pending')) {
+  if (!force && existing && (existing.status === 'ready' || existing.status === 'connecting' || existing.status === 'qr_pending')) {
     return { id: sessionId, sessionId, status: existing.status, qrCode: existing.qrCode };
   }
   if (existing?.reconnectTimer) clearTimeout(existing.reconnectTimer);
@@ -229,7 +229,7 @@ export async function startSession(sessionId) {
         session.reconnectAttempts = 0;
         session.reconnectTimer = setTimeout(() => {
           if (activeSessions.get(sessionId) === session) {
-            startSession(sessionId).catch((e) => {
+            startSession(sessionId, { force: true }).catch((e) => {
               console.warn(`[Baileys:${sessionId}] Restart failed:`, e.message);
             });
           }
@@ -257,7 +257,7 @@ export async function startSession(sessionId) {
       const delay = Math.min(30000, 2000 * Math.pow(2, Math.min(session.reconnectAttempts - 1, 4)));
       session.reconnectTimer = setTimeout(() => {
         if (activeSessions.get(sessionId) === session) {
-          startSession(sessionId).catch((e) => {
+          startSession(sessionId, { force: true }).catch((e) => {
             console.warn(`[Baileys:${sessionId}] Reconnect failed:`, e.message);
           });
         }
