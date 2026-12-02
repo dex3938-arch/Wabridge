@@ -294,10 +294,12 @@ try {
   console.log('\n— super admin helps a locked-out business owner —');
   const tinaOwner = (await call('GET', `/api/platform/workspaces/${tinaWs.id}`)).data.people.find((p) => p.role === 'owner');
   ok('super admin sets a temporary password for the owner', (await call('POST', `/api/platform/accounts/${tinaOwner.id}/password`, { password: 'tina-temp-pass-1' })).status === 200);
-  ok('…the owner signs in with it', (await client().call('POST', '/api/auth/login', { email: 'tina@example.test', password: 'tina-temp-pass-1' })).status === 200);
+  ok("the owner's pre-reset cookie is invalidated after password change (401)", (await tenant.call('GET', '/api/overview')).status === 401);
+  const tina2 = client();
+  ok('…the owner signs in with it', (await tina2.call('POST', '/api/auth/login', { email: 'tina@example.test', password: 'tina-temp-pass-1' })).status === 200);
   ok('…the old password stops working', (await client().call('POST', '/api/auth/login', { email: 'tina@example.test', password: 'tina-pass-123' })).status === 401);
   ok('…and the reset is in the audit log', (await call('GET', '/api/platform/audit')).data.audit.some((a) => a.type === 'account.password_reset'));
-  ok("a business owner cannot reset other people's passwords this way", (await tenant.call('POST', `/api/platform/accounts/${tinaOwner.id}/password`, { password: 'not-allowed-1' })).status === 403);
+  ok("a business owner cannot reset other people's passwords this way", (await tina2.call('POST', `/api/platform/accounts/${tinaOwner.id}/password`, { password: 'not-allowed-1' })).status === 403);
   const superId = (await call('GET', '/api/auth/me')).data.user.id;
   ok("the super admin's own password is not reset from the portal", (await call('POST', `/api/platform/accounts/${superId}/password`, { password: 'whatever-123' })).status === 400);
 

@@ -35,6 +35,7 @@ function embeddedListSessions() {
         phone: active?.phone || null,
         pushName: active?.pushName || null,
         connectedAt: active?.connectedAt || row.warmup_started_at || null,
+        lastError: active?.lastError || null,
       });
     }
   });
@@ -47,6 +48,7 @@ function embeddedListSessions() {
         phone: active.phone || null,
         pushName: active.pushName || null,
         connectedAt: active.connectedAt || null,
+        lastError: active.lastError || null,
       });
     }
   }
@@ -63,6 +65,7 @@ function embeddedGetSession(id) {
       phone: active.phone,
       pushName: active.pushName,
       connectedAt: active.connectedAt,
+      lastError: active.lastError || null,
     };
   }
   const found = embeddedListSessions().find((s) => s.id === id);

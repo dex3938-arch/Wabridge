@@ -14,6 +14,9 @@ import { phoneFromChatId, isGroupChat, toChatId, cleanChatId } from './text.js';
 import {
   makeWASocket,
   useMultiFileAuthState,
+  makeCacheableSignalKeyStore,
+  fetchLatestBaileysVersion,
+  Browsers,
   DisconnectReason,
   downloadMediaMessage,
 } from '@whiskeysockets/baileys';
@@ -21,6 +24,18 @@ import QRCode from 'qrcode';
 
 // Silent logger for Baileys to avoid terminal clutter
 const logger = pino({ level: 'silent' });
+
+let cachedVersion = { at: 0, version: null };
+async function getWaVersion() {
+  if (cachedVersion.version && Date.now() - cachedVersion.at < 6 * 3600 * 1000) return cachedVersion.version;
+  try {
+    const { version } = await fetchLatestBaileysVersion();
+    cachedVersion = { at: Date.now(), version };
+    return version;
+  } catch {
+    return cachedVersion.version;
+  }
+}
 
 // Active in-memory session instances: Map<sessionId, SessionObject>
 export const activeSessions = new Map();
@@ -49,24 +64,35 @@ export async function startSession(sessionId) {
   if (!sessionId) throw new Error('sessionId is required');
 
   // If already running or connecting, reuse it
-  if (activeSessions.has(sessionId)) {
-    const existing = activeSessions.get(sessionId);
-    if (existing && (existing.status === 'ready' || existing.status === 'connecting' || existing.status === 'qr_pending')) {
-      return { id: sessionId, sessionId, status: existing.status, qrCode: existing.qrCode };
-    }
+  const existing = activeSessions.get(sessionId);
+  if (existing && (existing.status === 'ready' || existing.status === 'connecting' || existing.status === 'qr_pending')) {
+    return { id: sessionId, sessionId, status: existing.status, qrCode: existing.qrCode };
+  }
+  if (existing?.reconnectTimer) clearTimeout(existing.reconnectTimer);
+  if (existing?.sock) {
+    try {
+      existing.sock.ev.removeAllListeners();
+      existing.sock.end(undefined);
+    } catch {}
   }
 
   const sessionDir = getSessionDir(sessionId);
   const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
+  const version = await getWaVersion();
 
   const sock = makeWASocket({
-    auth: state,
+    ...(version ? { version } : {}),
+    auth: {
+      creds: state.creds,
+      keys: makeCacheableSignalKeyStore(state.keys, logger),
+    },
     logger,
     printQRInTerminal: false,
     syncFullHistory: false,
     markOnlineOnConnect: false,
-    browser: ['WaBridge', 'Chrome', '1.0.0'],
-    connectTimeoutMs: 30000,
+    browser: Browsers.ubuntu('Chrome'),
+    connectTimeoutMs: 45000,
+    keepAliveIntervalMs: 25000,
   });
 
   const sessionObj = {
@@ -77,9 +103,13 @@ export async function startSession(sessionId) {
     sessionDir,
     status: 'connecting',
     qrCode: null,
-    phone: null,
-    pushName: null,
-    connectedAt: null,
+    phone: existing?.phone || null,
+    pushName: existing?.pushName || null,
+    connectedAt: existing?.connectedAt || null,
+    lastError: null,
+    reconnectAttempts: existing?.reconnectAttempts || 0,
+    reconnectTimer: null,
+    hasCreds: Boolean(state.creds?.registered),
   };
   activeSessions.set(sessionId, sessionObj);
 
@@ -96,7 +126,7 @@ export async function startSession(sessionId) {
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
     const session = activeSessions.get(sessionId);
-    if (!session) return;
+    if (!session || session.sock !== sock) return;
 
     if (qr) {
       try {
@@ -107,6 +137,7 @@ export async function startSession(sessionId) {
         });
         session.qrCode = qrDataUrl;
         session.status = 'qr_pending';
+        session.lastError = null;
         inSessionWs(sessionId, () => {
           broadcast('session', {
             sessionId,
@@ -123,6 +154,9 @@ export async function startSession(sessionId) {
     if (connection === 'open') {
       session.status = 'ready';
       session.qrCode = null;
+      session.lastError = null;
+      session.reconnectAttempts = 0;
+      session.hasCreds = true;
       session.connectedAt = nowIso();
 
       if (sock.user) {
@@ -149,31 +183,85 @@ export async function startSession(sessionId) {
     }
 
     if (connection === 'close') {
-      const statusCode = lastDisconnect?.error?.output?.statusCode ?? lastDisconnect?.error?.code;
-      const loggedOut = statusCode === DisconnectReason.loggedOut;
+      const err = lastDisconnect?.error;
+      const statusCode = err?.output?.statusCode ?? err?.code;
+      const reason = err?.output?.payload?.message || err?.message || '';
 
-      if (loggedOut) {
+      if (statusCode === DisconnectReason.loggedOut) {
         session.status = 'logged_out';
         session.qrCode = null;
+        session.lastError = 'Device logged out from WhatsApp';
         inSessionWs(sessionId, () => {
           broadcast('session', { sessionId, event: 'connection.update', status: 'logged_out' });
           emitOutbound('session.status', { sessionId, status: 'logged_out' });
         });
-        await cleanupSession(sessionId);
-      } else {
+        activeSessions.delete(sessionId);
+        const dir = getSessionDir(sessionId);
+        if (fs.existsSync(dir)) {
+          try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+        }
+        return;
+      }
+
+      if (statusCode === DisconnectReason.connectionReplaced) {
         session.status = 'disconnected';
+        session.lastError = 'Session replaced by another login';
         inSessionWs(sessionId, () => {
           broadcast('session', { sessionId, event: 'connection.update', status: 'disconnected' });
         });
-        // Attempt reconnect after brief delay if session still exists
-        setTimeout(() => {
-          if (activeSessions.has(sessionId)) {
-            startSession(sessionId).catch((err) => {
-              console.warn(`[Baileys:${sessionId}] Reconnect failed:`, err.message);
+        return;
+      }
+
+      if (statusCode === DisconnectReason.forbidden || statusCode === DisconnectReason.badSession) {
+        session.status = 'failed';
+        session.lastError = reason || `WhatsApp rejected session (${statusCode})`;
+        inSessionWs(sessionId, () => {
+          broadcast('session', { sessionId, event: 'connection.update', status: 'failed' });
+        });
+        return;
+      }
+
+      // 515 restartRequired happens right after scanning a QR code — reconnect smoothly without flipping to disconnected.
+      if (statusCode === DisconnectReason.restartRequired) {
+        session.status = 'connecting';
+        session.qrCode = null;
+        session.lastError = null;
+        session.reconnectAttempts = 0;
+        session.reconnectTimer = setTimeout(() => {
+          if (activeSessions.get(sessionId) === session) {
+            startSession(sessionId).catch((e) => {
+              console.warn(`[Baileys:${sessionId}] Restart failed:`, e.message);
             });
           }
-        }, 3000);
+        }, 400);
+        return;
       }
+
+      session.reconnectAttempts += 1;
+      if (!session.hasCreds && session.reconnectAttempts > 8) {
+        session.status = 'stopped';
+        session.qrCode = null;
+        session.lastError = 'QR linking timed out — click Start to generate a new QR code';
+        activeSessions.delete(sessionId);
+        inSessionWs(sessionId, () => {
+          broadcast('session', { sessionId, event: 'connection.update', status: 'stopped' });
+        });
+        return;
+      }
+
+      session.status = 'disconnected';
+      session.lastError = reason || (statusCode ? `Connection closed (${statusCode})` : 'Connection interrupted');
+      inSessionWs(sessionId, () => {
+        broadcast('session', { sessionId, event: 'connection.update', status: 'disconnected' });
+      });
+      const delay = Math.min(30000, 2000 * Math.pow(2, Math.min(session.reconnectAttempts - 1, 4)));
+      session.reconnectTimer = setTimeout(() => {
+        if (activeSessions.get(sessionId) === session) {
+          startSession(sessionId).catch((e) => {
+            console.warn(`[Baileys:${sessionId}] Reconnect failed:`, e.message);
+          });
+        }
+      }, delay);
     }
   });
 
@@ -398,6 +486,7 @@ async function getGroupName(sock, chatId) {
 // Cleanup and delete session files
 export async function cleanupSession(sessionId) {
   const session = activeSessions.get(sessionId);
+  if (session?.reconnectTimer) clearTimeout(session.reconnectTimer);
   if (session?.sock) {
     try {
       session.sock.ev.removeAllListeners();
@@ -419,6 +508,7 @@ export async function cleanupSession(sessionId) {
 export async function stopSession(sessionId) {
   const session = activeSessions.get(sessionId);
   if (session) {
+    if (session.reconnectTimer) clearTimeout(session.reconnectTimer);
     session.status = 'stopped';
     if (session.sock) {
       try {

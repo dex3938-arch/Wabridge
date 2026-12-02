@@ -27,7 +27,16 @@ const boot = bootstrap();
 
 const app = express();
 app.disable('x-powered-by');
-app.set('trust proxy', process.env.TRUST_PROXY || 'loopback, uniquelocal');
+app.set('etag', false);
+app.set('trust proxy', process.env.TRUST_PROXY || (process.env.RENDER ? 1 : 'loopback, uniquelocal'));
+
+// Never allow browsers or CDNs (Cloudflare, Render) to cache authenticated API responses or sessions.
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Vary', 'Cookie');
+  next();
+});
 
 // Webhook receivers need the raw body, so they are mounted before the JSON parser.
 app.use('/hooks', hooksRoutes);

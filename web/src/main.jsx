@@ -90,14 +90,19 @@ function App() {
   }, [active]);
 
   if (state.loading) return <Loading />;
-  const setUser = (user) => setState((s) => ({ ...s, user, setupRequired: false }));
+  const setUser = (user) => {
+    disconnectLive();
+    setState((s) => ({ ...s, user, setupRequired: false }));
+  };
   const signOut = async () => {
     await api.post('/api/auth/logout').catch(() => {});
     disconnectLive();
-    setUser(null);
+    setState((s) => ({ ...s, user: null, setupRequired: false }));
     window.location.href = '/';
   };
-  if (state.user && !active) return <WorkspaceOnHold user={state.user} onSignOut={signOut} />;
+  if (state.user && !active && window.location.pathname !== '/signup') {
+    return <WorkspaceOnHold user={state.user} onSignOut={signOut} />;
+  }
 
   return (
     <AuthContext.Provider value={{ user: state.user, setUser }}>
@@ -109,7 +114,13 @@ function App() {
           />
           <Route
             path="/signup"
-            element={state.user ? <Navigate to="/" replace /> : state.signupMode === 'closed' || state.setupRequired ? <Navigate to="/login" replace /> : <AuthPage mode="signup" signupMode={state.signupMode} onDone={setUser} />}
+            element={
+              state.signupMode === 'closed' || state.setupRequired ? (
+                <Navigate to={state.user ? '/' : '/login'} replace />
+              ) : (
+                <AuthPage mode="signup" signupMode={state.signupMode} currentUser={state.user} onDone={setUser} />
+              )
+            }
           />
           <Route element={state.user ? <Layout /> : <Navigate to="/login" replace />}>
             <Route index element={<Home />} />

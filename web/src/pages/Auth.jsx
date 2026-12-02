@@ -11,7 +11,7 @@ const FEATURES = [
   { icon: ShieldCheck, title: 'Private by design', text: 'Every business gets its own workspace, and your team sees only the chats you share.' },
 ];
 
-export default function AuthPage({ mode, signupMode = 'approval', onDone }) {
+export default function AuthPage({ mode, signupMode = 'approval', currentUser = null, onDone }) {
   const [form, setForm] = useState({ name: '', email: '', password: '', businessName: '' });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -73,6 +73,12 @@ export default function AuthPage({ mode, signupMode = 'approval', onDone }) {
             <span className="text-xl font-extrabold tracking-tight">WaBridge</span>
           </div>
           <h2 className="text-2xl font-extrabold tracking-tight">{creating ? 'Create your workspace' : 'Welcome back'}</h2>
+          {signup && currentUser && (
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+              Currently signed in as <b>{currentUser.email}</b>. Creating a new workspace will switch this browser to your new account.{' '}
+              <Link to="/" className="font-semibold underline">Return to dashboard</Link>
+            </div>
+          )}
           <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
             {setup
               ? 'You are the first user, so you run this server.'

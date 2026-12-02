@@ -13,6 +13,13 @@ export const COOKIE = 'wb_session';
 
 // ---------- signed session tokens ----------
 const b64 = (buf) => Buffer.from(buf).toString('base64url');
+function sessionFingerprint(acc) {
+  return crypto
+    .createHmac('sha256', config.secret)
+    .update(`${acc.id}:${acc.workspace_id}:${String(acc.email || '').toLowerCase()}:${acc.password_hash}:${acc.created_at}`)
+    .digest('hex')
+    .slice(0, 16);
+}
 function sign(payload) {
   const body = b64(JSON.stringify(payload));
   const mac = crypto.createHmac('sha256', config.secret).update(body).digest('base64url');
@@ -36,14 +43,23 @@ function unsign(token) {
 
 /** `view` is a workspace id the super admin is looking at (read-only). */
 export function issueSession(res, user, { view = null } = {}) {
-  const token = sign({ uid: user.id, view: view || undefined, exp: Date.now() + TOKEN_TTL_MS });
+  const token = sign({
+    uid: user.id,
+    wid: user.workspace_id,
+    fp: sessionFingerprint(user),
+    view: view || undefined,
+    exp: Date.now() + TOKEN_TTL_MS,
+  });
   const parts = [`${COOKIE}=${token}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${Math.floor(TOKEN_TTL_MS / 1000)}`];
   if (config.cookieSecure) parts.push('Secure');
   res.setHeader('Set-Cookie', parts.join('; '));
   if (!view) touchLogin(user.id);
 }
 export function clearSession(res) {
-  res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.cookieSecure ? '; Secure' : ''}`);
+  res.setHeader(
+    'Set-Cookie',
+    `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${config.cookieSecure ? '; Secure' : ''}`,
+  );
 }
 
 function readCookie(req, name) {
@@ -65,6 +81,7 @@ export function currentUser(req) {
     payload.uid,
   );
   if (!acc || !acc.active) return null;
+  if (payload.wid !== acc.workspace_id || payload.fp !== sessionFingerprint(acc)) return null;
   const superAdmin = Boolean(acc.is_super_admin);
   const viewed = superAdmin && payload.view && Number(payload.view) !== acc.workspace_id ? getWorkspace(payload.view) : null;
   return {
