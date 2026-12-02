@@ -244,5 +244,15 @@ export async function campaignTick() {
 }
 
 export function startCampaignRunner() {
-  setInterval(() => forEachWorkspace(() => void campaignTick(), { activeOnly: true }), 3000).unref();
+  setInterval(
+    () =>
+      forEachWorkspace(
+        () =>
+          void campaignTick().catch((e) => {
+            console.warn('[Campaigns] Tick error:', e?.message || e);
+          }),
+        { activeOnly: true },
+      ),
+    3000,
+  ).unref();
 }

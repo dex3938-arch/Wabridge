@@ -16,6 +16,7 @@ import {
 } from '../platform.js';
 import { chatSharingChanged, broadcast } from '../services/events.js';
 import { isOwner, requireAllChats } from '../access.js';
+import { assertSafeHttpUrl } from '../services/text.js';
 import { request, engine } from '../services/engine.js';
 import { engineState, hookUrl, tick } from '../services/monitor.js';
 import { OUTBOUND_EVENTS, testOutbound } from '../services/outbound.js';
@@ -123,19 +124,20 @@ integrations.get('/webhooks', (req, res) => {
 });
 integrations.post('/webhooks', (req, res) => {
   const { name, url, events = ['*'] } = req.body || {};
-  if (!/^https?:\/\//i.test(url || '')) throw bad('Enter a full URL starting with http:// or https://');
+  const safeUrl = assertSafeHttpUrl(url, { label: 'Webhook URL' });
   const secret = `whsec_${crypto.randomBytes(20).toString('hex')}`;
-  const info = run('INSERT INTO outbound_webhooks(name, url, events, secret) VALUES(?, ?, ?, ?)', name || 'Webhook', url, JSON.stringify(events), secret);
+  const info = run('INSERT INTO outbound_webhooks(name, url, events, secret) VALUES(?, ?, ?, ?)', name || 'Webhook', safeUrl, JSON.stringify(events), secret);
   res.json({ id: Number(info.lastInsertRowid), secret });
 });
 integrations.put('/webhooks/:id', (req, res) => {
   const { name, url, events, active } = req.body || {};
   const h = get('SELECT * FROM outbound_webhooks WHERE id = ?', req.params.id);
   if (!h) throw bad('Webhook not found.', 404);
+  const safeUrl = url !== undefined ? assertSafeHttpUrl(url, { label: 'Webhook URL' }) : h.url;
   run(
     'UPDATE outbound_webhooks SET name = ?, url = ?, events = ?, active = ? WHERE id = ?',
     name ?? h.name,
-    url ?? h.url,
+    safeUrl,
     events ? JSON.stringify(events) : h.events,
     active === undefined ? h.active : active ? 1 : 0,
     h.id,

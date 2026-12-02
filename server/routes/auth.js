@@ -1,6 +1,9 @@
 import { Router } from 'express';
 import { hashPassword, verifyPassword, issueSession, clearSession, currentUser, requireUser } from '../auth.js';
-import { pget, prun, createWorkspace, createAccount, findAccountByEmail, listWorkspaces, platformSetting, audit } from '../platform.js';
+import { withWorkspace } from '../context.js';
+import { saveSettings } from '../db.js';
+import { pget, prun, getAccount, createWorkspace, createAccount, findAccountByEmail, listWorkspaces, platformSetting, audit } from '../platform.js';
+import { chatSharingChanged } from '../services/events.js';
 
 const r = Router();
 const accountsCount = () => pget('SELECT COUNT(*) AS n FROM accounts').n;
@@ -61,7 +64,10 @@ r.post('/setup', (req, res) => {
   validate({ name, email, password });
   const empty = listWorkspaces().find((w) => !pget('SELECT 1 FROM accounts WHERE workspace_id = ?', w.id));
   const ws = empty || createWorkspace(businessName?.trim() || 'My workspace');
-  if (empty && businessName?.trim()) prun('UPDATE workspaces SET name = ? WHERE id = ?', businessName.trim(), ws.id);
+  if (empty && businessName?.trim()) {
+    prun('UPDATE workspaces SET name = ? WHERE id = ?', businessName.trim(), ws.id);
+    withWorkspace(ws.id, () => saveSettings('general', { businessName: businessName.trim() }));
+  }
   const acc = createAccount({ workspaceId: ws.id, name, email, password, role: 'owner', chatScope: 'all', isSuperAdmin: true });
   issueSession(res, acc);
   audit('auth.setup', `Platform set up by ${acc.name}`, { accountId: acc.id, workspaceId: ws.id });
@@ -117,6 +123,11 @@ r.post('/password', (req, res) => {
   if (!verifyPassword(String(current || ''), acc.password_hash)) throw bad('Current password is wrong.', 401);
   if (!next || next.length < 8) throw bad('New password must be at least 8 characters.');
   prun('UPDATE accounts SET password_hash = ? WHERE id = ?', hashPassword(next), user.id);
+  const updated = getAccount(user.id);
+  if (updated) {
+    issueSession(res, updated);
+    chatSharingChanged(updated.workspace_id);
+  }
   res.json({ ok: true });
 });
 

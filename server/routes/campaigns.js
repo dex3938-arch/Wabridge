@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import { all, get, run, nowIso, logActivity, getSettings } from '../db.js';
 import { campaignView, buildRecipients, campaignTick } from '../services/campaigns.js';
-import { sendMessage } from '../services/messaging.js';
+import { sendMessage, OptedOutError } from '../services/messaging.js';
 import { metaSendTemplate, META_SESSION } from '../services/meta.js';
 import { saveBase64 } from '../services/media.js';
-import { personalise, normalizePhone } from '../services/text.js';
+import { personalise, normalizePhone, assertSafeHttpUrl } from '../services/text.js';
 import { broadcast } from '../services/events.js';
 import { currentWorkspaceId } from '../context.js';
 import { sessionWorkspace } from '../platform.js';
@@ -28,8 +28,22 @@ function fieldsFrom(body) {
   if (body.metaTemplate !== undefined) f.meta_template = JSON.stringify(body.metaTemplate || null);
   if (body.media !== undefined) {
     let media = body.media;
-    if (media?.base64) {
-      media = { kind: media.kind, path: saveBase64(media.base64, media.mimetype, media.filename), mimetype: media.mimetype, filename: media.filename };
+    if (media) {
+      const kind = String(media.kind || 'image').toLowerCase();
+      if (!['image', 'video', 'audio', 'document'].includes(kind)) throw bad('Unsupported media type.');
+      if (media.base64) {
+        media = { kind, path: saveBase64(media.base64, media.mimetype, media.filename), mimetype: media.mimetype, filename: media.filename };
+      } else if (media.url) {
+        media = { kind, url: assertSafeHttpUrl(media.url, { label: 'Media URL' }), mimetype: media.mimetype, filename: media.filename };
+      } else if (media.path) {
+        const cleanPath = String(media.path);
+        if (!cleanPath.startsWith('/media/') || cleanPath.includes('..') || cleanPath.slice(7).includes('/') || cleanPath.includes('\\')) {
+          throw bad('Invalid media path.');
+        }
+        media = { kind, path: cleanPath, mimetype: media.mimetype, filename: media.filename };
+      } else {
+        throw bad('Campaign media requires a file or public URL.');
+      }
     }
     f.media = JSON.stringify(media || null);
   }
@@ -208,6 +222,7 @@ r.post('/:id/test', async (req, res) => {
   const phone = normalizePhone(req.body?.phone);
   if (!phone) throw bad('Enter a phone number for the test.');
   const contact = get('SELECT * FROM contacts WHERE phone = ?', phone) || { name: 'Test', phone };
+  if (contact?.opted_out) throw new OptedOutError(contact.name || contact.phone);
   if (c.channel === 'meta') {
     const t = c.meta_template || {};
     await metaSendTemplate(phone, t.name, t.language || 'en', (t.params || []).map((p) => personalise(p, contact)));

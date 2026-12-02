@@ -66,7 +66,13 @@ function readCookie(req, name) {
   const header = req.headers.cookie || '';
   for (const part of header.split(';')) {
     const [k, ...v] = part.trim().split('=');
-    if (k === name) return decodeURIComponent(v.join('='));
+    if (k === name) {
+      try {
+        return decodeURIComponent(v.join('='));
+      } catch {
+        return null;
+      }
+    }
   }
   return null;
 }
@@ -142,7 +148,7 @@ export function requireApiKey(req, res, next) {
   const raw = req.headers['x-wabridge-key'] || (req.headers.authorization || '').replace(/^Bearer\s+/i, '') || '';
   if (!raw) return res.status(401).json({ error: 'Missing X-WaBridge-Key header.' });
   const hash = hashKey(String(raw));
-  const wsId = apiKeyWorkspace(hash) ?? primaryWorkspaceId();
+  const wsId = apiKeyWorkspace(hash);
   const ws = wsId ? getWorkspace(wsId) : null;
   if (!ws) return res.status(401).json({ error: 'Invalid or revoked API key.' });
   if (ws.status !== 'active') return res.status(403).json({ error: 'This workspace is not active.', code: 'WORKSPACE_INACTIVE' });

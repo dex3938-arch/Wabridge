@@ -73,12 +73,23 @@ export default function AuthPage({ mode, signupMode = 'approval', currentUser = 
             <span className="text-xl font-extrabold tracking-tight">WaBridge</span>
           </div>
           <h2 className="text-2xl font-extrabold tracking-tight">{creating ? 'Create your workspace' : 'Welcome back'}</h2>
-          {signup && currentUser && (
+          {(signup || mode === 'login') && currentUser && (
             <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
-              Currently signed in as <b>{currentUser.email}</b>. Creating a new workspace will switch this browser to your new account.{' '}
+              Currently signed in as <b>{currentUser.email}</b>. {signup ? 'Creating a new workspace' : 'Signing in'} will switch this browser to that account.{' '}
               <Link to="/" className="font-semibold underline">Return to dashboard</Link>
             </div>
           )}
+          {signup && signupMode === 'closed' ? (
+            <div className="mt-6 space-y-4">
+              <p className="rounded-xl bg-slate-100 px-3.5 py-3 text-sm text-slate-700 dark:bg-ink-800 dark:text-slate-300">
+                Public sign-ups are closed on this server. Ask the administrator for an account, or sign in below.
+              </p>
+              <Link to="/login" className="block">
+                <Button size="lg" className="w-full">Go to Sign in <ArrowRight className="size-4" /></Button>
+              </Link>
+            </div>
+          ) : (
+          <>
           <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
             {setup
               ? 'You are the first user, so you run this server.'
@@ -92,7 +103,7 @@ export default function AuthPage({ mode, signupMode = 'approval', currentUser = 
             {creating && (
               <>
                 <Field label="Business name">
-                  <Input value={form.businessName} onChange={set('businessName')} placeholder="e.g. SmartWebCare" autoFocus />
+                  <Input value={form.businessName} onChange={set('businessName')} placeholder="e.g. SmartWebCare" required autoFocus />
                 </Field>
                 <Field label="Your name">
                   <Input value={form.name} onChange={set('name')} placeholder="Full name" required />
@@ -118,6 +129,8 @@ export default function AuthPage({ mode, signupMode = 'approval', currentUser = 
               </p>
             )}
           </div>
+          </>
+          )}
         </form>
       </section>
     </div>

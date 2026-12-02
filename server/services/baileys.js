@@ -3,14 +3,14 @@ import path from 'node:path';
 import pino from 'pino';
 import { DATA_DIR } from '../config.js';
 import { all, get, run, nowIso } from '../db.js';
-import { withWorkspace, currentWorkspaceId } from '../context.js';
+import { withWorkspace } from '../context.js';
 import { sessionWorkspace, getWorkspace, forEachWorkspace } from '../platform.js';
 import { broadcast } from './events.js';
 import { emitOutbound } from './outbound.js';
 import { upsertConversation, upsertContact, recordMessage, setMessageStatusByWaId } from './messaging.js';
 import { handleInbound } from './automation.js';
 import { saveBase64 } from './media.js';
-import { phoneFromChatId, isGroupChat, toChatId, cleanChatId } from './text.js';
+import { phoneFromChatId, isGroupChat, cleanChatId, assertSafeHttpUrl } from './text.js';
 import {
   makeWASocket,
   useMultiFileAuthState,
@@ -19,6 +19,7 @@ import {
   Browsers,
   DisconnectReason,
   downloadMediaMessage,
+  normalizeMessageContent,
 } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 
@@ -29,9 +30,12 @@ let cachedVersion = { at: 0, version: null };
 async function getWaVersion() {
   if (cachedVersion.version && Date.now() - cachedVersion.at < 6 * 3600 * 1000) return cachedVersion.version;
   try {
-    const { version } = await fetchLatestBaileysVersion();
-    cachedVersion = { at: Date.now(), version };
-    return version;
+    const res = await Promise.race([
+      fetchLatestBaileysVersion(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('WA version lookup timed out')), 8000)),
+    ]);
+    cachedVersion = { at: Date.now(), version: res.version };
+    return res.version;
   } catch {
     return cachedVersion.version;
   }
@@ -39,13 +43,12 @@ async function getWaVersion() {
 
 // Active in-memory session instances: Map<sessionId, SessionObject>
 export const activeSessions = new Map();
+const startingLocks = new Map();
+const stoppedSessions = new Set();
 
 function inSessionWs(sessionId, fn) {
   const wsId = sessionWorkspace(sessionId);
-  if (!wsId) {
-    if (currentWorkspaceId()) return fn();
-    return undefined;
-  }
+  if (!wsId) return undefined;
   if (getWorkspace(wsId)?.status === 'suspended') return undefined;
   return withWorkspace(wsId, fn);
 }
@@ -59,16 +62,41 @@ export function getSessionDir(sessionId) {
   return path.join(sessionsDir, sessionId);
 }
 
-// Session lifecycle: start or resume a Baileys session
+// Session lifecycle: serialized per sessionId so overlapping Start/QR/Restart calls never open duplicate sockets.
 export async function startSession(sessionId, { force = false } = {}) {
   if (!sessionId) throw new Error('sessionId is required');
 
+  while (startingLocks.has(sessionId)) {
+    const inFlight = startingLocks.get(sessionId);
+    if (!force) return inFlight;
+    try {
+      await inFlight;
+    } catch {
+      /* proceed after previous attempt finishes */
+    }
+  }
+
+  const runStart = _startSessionInner(sessionId, { force });
+  startingLocks.set(sessionId, runStart);
+  try {
+    return await runStart;
+  } finally {
+    if (startingLocks.get(sessionId) === runStart) startingLocks.delete(sessionId);
+  }
+}
+
+async function _startSessionInner(sessionId, { force = false } = {}) {
+  stoppedSessions.delete(sessionId);
+
   // If already running or connecting (and not an explicit restart), reuse it
   const existing = activeSessions.get(sessionId);
-  if (!force && existing && (existing.status === 'ready' || existing.status === 'connecting' || existing.status === 'qr_pending')) {
+  if (!force && existing && ['ready', 'connecting', 'qr_pending'].includes(existing.status)) {
     return { id: sessionId, sessionId, status: existing.status, qrCode: existing.qrCode };
   }
-  if (existing?.reconnectTimer) clearTimeout(existing.reconnectTimer);
+  if (existing?.reconnectTimer) {
+    clearTimeout(existing.reconnectTimer);
+    existing.reconnectTimer = null;
+  }
   if (existing?.sock) {
     try {
       existing.sock.ev.removeAllListeners();
@@ -109,7 +137,8 @@ export async function startSession(sessionId, { force = false } = {}) {
     lastError: null,
     reconnectAttempts: existing?.reconnectAttempts || 0,
     reconnectTimer: null,
-    hasCreds: Boolean(state.creds?.registered),
+    // QR-paired sessions populate creds.me before/without creds.registered on some Baileys builds.
+    hasCreds: Boolean(state.creds?.registered || state.creds?.me),
   };
   activeSessions.set(sessionId, sessionObj);
 
@@ -124,171 +153,213 @@ export async function startSession(sessionId, { force = false } = {}) {
 
   // Connection state updates
   sock.ev.on('connection.update', async (update) => {
-    const { connection, lastDisconnect, qr } = update;
-    const session = activeSessions.get(sessionId);
-    if (!session || session.sock !== sock) return;
+    try {
+      const { connection, lastDisconnect, qr } = update;
+      const session = activeSessions.get(sessionId);
+      if (!session || session.sock !== sock || stoppedSessions.has(sessionId)) return;
 
-    if (qr) {
-      try {
-        const qrDataUrl = await QRCode.toDataURL(qr, {
-          width: 320,
-          margin: 2,
-          color: { dark: '#000000', light: '#FFFFFF' },
-        });
-        session.qrCode = qrDataUrl;
-        session.status = 'qr_pending';
-        session.lastError = null;
-        inSessionWs(sessionId, () => {
-          broadcast('session', {
-            sessionId,
-            event: 'connection.update',
-            status: 'qr_pending',
-            qrCode: qrDataUrl,
+      if (qr) {
+        try {
+          const qrDataUrl = await QRCode.toDataURL(qr, {
+            width: 320,
+            margin: 2,
+            color: { dark: '#000000', light: '#FFFFFF' },
           });
-        });
-      } catch (e) {
-        console.warn(`[Baileys:${sessionId}] QR generation failed:`, e.message);
-      }
-    }
-
-    if (connection === 'open') {
-      session.status = 'ready';
-      session.qrCode = null;
-      session.lastError = null;
-      session.reconnectAttempts = 0;
-      session.hasCreds = true;
-      session.connectedAt = nowIso();
-
-      if (sock.user) {
-        const rawId = sock.user.id || '';
-        session.phone = rawId.split(':')[0].split('@')[0] || null;
-        session.pushName = sock.user.name || null;
-      }
-
-      inSessionWs(sessionId, () => {
-        run(
-          'UPDATE numbers SET warmup_started_at = COALESCE(warmup_started_at, ?) WHERE session_id = ?',
-          session.connectedAt,
-          sessionId,
-        );
-        broadcast('session', {
-          sessionId,
-          event: 'connection.update',
-          status: 'ready',
-          phone: session.phone,
-          pushName: session.pushName,
-        });
-        emitOutbound('session.status', { sessionId, status: 'ready', phone: session.phone });
-      });
-    }
-
-    if (connection === 'close') {
-      const err = lastDisconnect?.error;
-      const statusCode = err?.output?.statusCode ?? err?.code;
-      const reason = err?.output?.payload?.message || err?.message || '';
-
-      if (statusCode === DisconnectReason.loggedOut) {
-        session.status = 'logged_out';
-        session.qrCode = null;
-        session.lastError = 'Device logged out from WhatsApp';
-        inSessionWs(sessionId, () => {
-          broadcast('session', { sessionId, event: 'connection.update', status: 'logged_out' });
-          emitOutbound('session.status', { sessionId, status: 'logged_out' });
-        });
-        activeSessions.delete(sessionId);
-        const dir = getSessionDir(sessionId);
-        if (fs.existsSync(dir)) {
-          try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+          session.qrCode = qrDataUrl;
+          session.status = 'qr_pending';
+          session.lastError = null;
+          inSessionWs(sessionId, () => {
+            broadcast('session', {
+              sessionId,
+              event: 'connection.update',
+              status: 'qr_pending',
+              qrCode: qrDataUrl,
+            });
+          });
+        } catch (e) {
+          console.warn(`[Baileys:${sessionId}] QR generation failed:`, e.message);
         }
-        return;
       }
 
-      if (statusCode === DisconnectReason.connectionReplaced) {
-        session.status = 'disconnected';
-        session.lastError = 'Session replaced by another login';
-        inSessionWs(sessionId, () => {
-          broadcast('session', { sessionId, event: 'connection.update', status: 'disconnected' });
-        });
-        return;
-      }
-
-      if (statusCode === DisconnectReason.forbidden || statusCode === DisconnectReason.badSession) {
-        session.status = 'failed';
-        session.lastError = reason || `WhatsApp rejected session (${statusCode})`;
-        inSessionWs(sessionId, () => {
-          broadcast('session', { sessionId, event: 'connection.update', status: 'failed' });
-        });
-        return;
-      }
-
-      // 515 restartRequired happens right after scanning a QR code — reconnect smoothly without flipping to disconnected.
-      if (statusCode === DisconnectReason.restartRequired) {
-        session.status = 'connecting';
+      if (connection === 'open') {
+        if (session.reconnectTimer) {
+          clearTimeout(session.reconnectTimer);
+          session.reconnectTimer = null;
+        }
+        session.status = 'ready';
         session.qrCode = null;
         session.lastError = null;
         session.reconnectAttempts = 0;
+        session.hasCreds = true;
+        session.connectedAt = nowIso();
+
+        if (sock.user) {
+          const rawId = sock.user.id || '';
+          session.phone = rawId.split(':')[0].split('@')[0] || null;
+          session.pushName = sock.user.name || null;
+        }
+
+        inSessionWs(sessionId, () => {
+          run(
+            'UPDATE numbers SET warmup_started_at = COALESCE(warmup_started_at, ?) WHERE session_id = ?',
+            session.connectedAt,
+            sessionId,
+          );
+          broadcast('session', {
+            sessionId,
+            event: 'connection.update',
+            status: 'ready',
+            phone: session.phone,
+            pushName: session.pushName,
+          });
+          emitOutbound('session.status', { sessionId, status: 'ready', phone: session.phone });
+        });
+      }
+
+      if (connection === 'close') {
+        if (session.reconnectTimer) {
+          clearTimeout(session.reconnectTimer);
+          session.reconnectTimer = null;
+        }
+        const err = lastDisconnect?.error;
+        const statusCode = err?.output?.statusCode ?? err?.code;
+        const reason = err?.output?.payload?.message || err?.message || '';
+        if (statusCode === 405 || statusCode === 401) cachedVersion.at = 0;
+
+        if (statusCode === DisconnectReason.loggedOut) {
+          session.status = 'logged_out';
+          session.sock = null;
+          session.qrCode = null;
+          session.hasCreds = false;
+          session.lastError = 'Device logged out from WhatsApp';
+          inSessionWs(sessionId, () => {
+            broadcast('session', { sessionId, event: 'connection.update', status: 'logged_out' });
+            emitOutbound('session.status', { sessionId, status: 'logged_out' });
+          });
+          const dir = getSessionDir(sessionId);
+          if (fs.existsSync(dir)) {
+            try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+          }
+          return;
+        }
+
+        if (statusCode === DisconnectReason.connectionReplaced) {
+          session.status = 'disconnected';
+          session.sock = null;
+          session.qrCode = null;
+          session.lastError = 'Session replaced by another login — click Start to reconnect';
+          inSessionWs(sessionId, () => {
+            broadcast('session', { sessionId, event: 'connection.update', status: 'disconnected' });
+          });
+          return;
+        }
+
+        if (statusCode === DisconnectReason.forbidden || statusCode === DisconnectReason.badSession) {
+          session.status = 'failed';
+          session.sock = null;
+          session.qrCode = null;
+          session.lastError = reason || `WhatsApp rejected session (${statusCode})`;
+          if (statusCode === DisconnectReason.badSession) {
+            session.hasCreds = false;
+            const dir = getSessionDir(sessionId);
+            if (fs.existsSync(dir)) {
+              try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+            }
+          }
+          inSessionWs(sessionId, () => {
+            broadcast('session', { sessionId, event: 'connection.update', status: 'failed' });
+          });
+          return;
+        }
+
+        // 515 restartRequired happens right after scanning a QR code — reconnect smoothly without flipping to disconnected.
+        if (statusCode === DisconnectReason.restartRequired) {
+          session.status = 'connecting';
+          session.qrCode = null;
+          session.lastError = null;
+          session.reconnectAttempts = 0;
+          session.hasCreds = true;
+          session.reconnectTimer = setTimeout(() => {
+            session.reconnectTimer = null;
+            if (activeSessions.get(sessionId) === session && !stoppedSessions.has(sessionId)) {
+              startSession(sessionId, { force: true }).catch((e) => {
+                console.warn(`[Baileys:${sessionId}] Restart failed:`, e.message);
+              });
+            }
+          }, 400);
+          return;
+        }
+
+        session.reconnectAttempts += 1;
+        if (!session.hasCreds && session.reconnectAttempts > 8) {
+          session.status = 'stopped';
+          session.sock = null;
+          session.qrCode = null;
+          session.lastError = 'QR linking timed out — click Start to generate a new QR code';
+          inSessionWs(sessionId, () => {
+            broadcast('session', { sessionId, event: 'connection.update', status: 'stopped' });
+          });
+          return;
+        }
+
+        session.status = 'disconnected';
+        session.lastError = reason || (statusCode ? `Connection closed (${statusCode})` : 'Connection interrupted');
+        inSessionWs(sessionId, () => {
+          broadcast('session', { sessionId, event: 'connection.update', status: 'disconnected' });
+        });
+        const delay = Math.min(30000, 2000 * Math.pow(2, Math.min(session.reconnectAttempts - 1, 4)));
         session.reconnectTimer = setTimeout(() => {
-          if (activeSessions.get(sessionId) === session) {
+          session.reconnectTimer = null;
+          if (activeSessions.get(sessionId) === session && !stoppedSessions.has(sessionId)) {
             startSession(sessionId, { force: true }).catch((e) => {
-              console.warn(`[Baileys:${sessionId}] Restart failed:`, e.message);
+              console.warn(`[Baileys:${sessionId}] Reconnect failed:`, e.message);
             });
           }
-        }, 400);
-        return;
+        }, delay);
       }
-
-      session.reconnectAttempts += 1;
-      if (!session.hasCreds && session.reconnectAttempts > 8) {
-        session.status = 'stopped';
-        session.qrCode = null;
-        session.lastError = 'QR linking timed out — click Start to generate a new QR code';
-        activeSessions.delete(sessionId);
-        inSessionWs(sessionId, () => {
-          broadcast('session', { sessionId, event: 'connection.update', status: 'stopped' });
-        });
-        return;
-      }
-
-      session.status = 'disconnected';
-      session.lastError = reason || (statusCode ? `Connection closed (${statusCode})` : 'Connection interrupted');
-      inSessionWs(sessionId, () => {
-        broadcast('session', { sessionId, event: 'connection.update', status: 'disconnected' });
-      });
-      const delay = Math.min(30000, 2000 * Math.pow(2, Math.min(session.reconnectAttempts - 1, 4)));
-      session.reconnectTimer = setTimeout(() => {
-        if (activeSessions.get(sessionId) === session) {
-          startSession(sessionId, { force: true }).catch((e) => {
-            console.warn(`[Baileys:${sessionId}] Reconnect failed:`, e.message);
-          });
-        }
-      }, delay);
+    } catch (err) {
+      console.warn(`[Baileys:${sessionId}] connection.update handler error:`, err?.message || err);
     }
   });
 
-  // Incoming messages
+  // Incoming messages (notify = real-time, append = offline backlog / synced sends)
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify' || !Array.isArray(messages)) return;
-    for (const msg of messages) {
-      try {
-        await inSessionWs(sessionId, () => processInboundMessage(sock, sessionId, msg));
-      } catch (err) {
-        console.warn(`[Baileys:${sessionId}] Error processing message:`, err);
+    try {
+      if ((type !== 'notify' && type !== 'append') || !Array.isArray(messages)) return;
+      const session = activeSessions.get(sessionId);
+      if (!session || session.sock !== sock || stoppedSessions.has(sessionId)) return;
+      for (const msg of messages) {
+        try {
+          const tsMs = msg?.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now();
+          const historical = type === 'append' && Date.now() - tsMs > 2 * 60 * 1000;
+          await inSessionWs(sessionId, () => processInboundMessage(sock, sessionId, msg, { historical }));
+        } catch (err) {
+          console.warn(`[Baileys:${sessionId}] Error processing message:`, err);
+        }
       }
+    } catch (err) {
+      console.warn(`[Baileys:${sessionId}] messages.upsert error:`, err?.message || err);
     }
   });
 
-  // Message status updates
-  sock.ev.on('message.update', async (updates) => {
-    if (!Array.isArray(updates)) return;
-    inSessionWs(sessionId, () => {
-      for (const { key, update } of updates) {
-        if (key?.id && update?.status) {
-          try {
-            setMessageStatusByWaId(key.id, mapBaileysStatus(update.status));
-          } catch {}
+  // Message delivery/read status updates
+  sock.ev.on('messages.update', async (updates) => {
+    try {
+      if (!Array.isArray(updates)) return;
+      const session = activeSessions.get(sessionId);
+      if (!session || session.sock !== sock || stoppedSessions.has(sessionId)) return;
+      inSessionWs(sessionId, () => {
+        for (const { key, update } of updates) {
+          if (key?.id && update?.status !== undefined && update?.status !== null) {
+            try {
+              setMessageStatusByWaId(key.id, mapBaileysStatus(update.status));
+            } catch {}
+          }
         }
-      }
-    });
+      });
+    } catch (err) {
+      console.warn(`[Baileys:${sessionId}] messages.update error:`, err?.message || err);
+    }
   });
 
   return { id: sessionId, sessionId, status: sessionObj.status, qrCode: sessionObj.qrCode };
@@ -297,7 +368,10 @@ export async function startSession(sessionId, { force = false } = {}) {
 function mapBaileysStatus(status) {
   if (typeof status === 'string') return status.toLowerCase();
   switch (status) {
+    case 0:
+      return 'failed';
     case 1:
+      return 'pending';
     case 2:
       return 'sent';
     case 3:
@@ -311,40 +385,70 @@ function mapBaileysStatus(status) {
 }
 
 // Process inbound messages from WhatsApp Multi-Device
-async function processInboundMessage(sock, sessionId, msg) {
+async function processInboundMessage(sock, sessionId, msg, { historical = false } = {}) {
   if (!msg?.key) return;
-  const remoteJid = msg.key.remoteJid || '';
-  if (remoteJid.endsWith('@broadcast') || remoteJid.endsWith('@newsletter')) return;
+  const rawRemote = msg.key.remoteJid || '';
+  if (!rawRemote || rawRemote.endsWith('@broadcast') || rawRemote.endsWith('@newsletter')) return;
+
+  const content = normalizeMessageContent(msg.message);
+  if (!content) return;
+  // Skip non-message protocol / reaction / key-distribution frames so blank bubbles are never saved.
+  const hasVisibleContent = Boolean(
+    content.conversation ||
+      content.extendedTextMessage ||
+      content.imageMessage ||
+      content.videoMessage ||
+      content.audioMessage ||
+      content.documentMessage ||
+      content.locationMessage ||
+      content.contactMessage ||
+      content.pollCreationMessage ||
+      content.pollCreationMessageV3,
+  );
+  if (!hasVisibleContent) return;
+
+  let resolvedJid = rawRemote;
+  if (rawRemote.endsWith('@lid')) {
+    const pnHint = msg.key.senderPn || msg.key.participantPn;
+    if (pnHint) {
+      resolvedJid = pnHint;
+    } else if (sock?.signalRepository?.lidMapping?.getPNForLID) {
+      try {
+        const pn = await sock.signalRepository.lidMapping.getPNForLID(rawRemote);
+        if (pn) resolvedJid = pn;
+      } catch {}
+    }
+  }
 
   const sessionObj = activeSessions.get(sessionId);
   const myPhone = sessionObj?.phone || (sock?.user?.id ? sock.user.id.split(':')[0].split('@')[0] : null);
-  const chatId = cleanChatId(remoteJid);
-  const isSelfChat = Boolean(myPhone && (chatId === `${myPhone}@s.whatsapp.net` || phoneFromChatId(chatId) === myPhone));
-  const fromMe = Boolean(msg.key.fromMe) || isSelfChat;
+  const chatId = cleanChatId(resolvedJid);
   const isGroup = isGroupChat(chatId) || chatId.endsWith('@g.us');
-  const senderJid = msg.key.participant || (fromMe ? sock?.user?.id : remoteJid) || remoteJid;
-  const senderPhone = senderJid ? senderJid.split(':')[0].split('@')[0] : null;
+  const peerPhone = isGroup ? null : phoneFromChatId(chatId);
+  const isSelfChat = Boolean(myPhone && !isGroup && (chatId === `${myPhone}@s.whatsapp.net` || peerPhone === myPhone));
+  const fromMe = Boolean(msg.key.fromMe) || isSelfChat;
+  const senderJid = msg.key.participant || (fromMe ? sock?.user?.id : resolvedJid) || resolvedJid;
+  const senderPhone = phoneFromChatId(cleanChatId(senderJid));
 
   let pushName = msg.pushName || null;
   if (!pushName && isGroup) {
     pushName = await getGroupName(sock, chatId);
   }
 
-  const { type, body, media } = await extractMessageContent(msg);
-  const phone = isGroup ? null : (senderPhone || phoneFromChatId(chatId));
+  const { type, body, media } = await extractMessageContent(content, msg);
 
   const conv = upsertConversation({
     channel: 'whatsapp',
     sessionId,
     chatId,
-    name: pushName || (isGroup ? 'WhatsApp Group' : phone),
-    phone: phone,
+    name: !fromMe ? pushName || (isGroup ? 'WhatsApp Group' : peerPhone) : peerPhone || (isGroup ? 'WhatsApp Group' : undefined),
+    phone: peerPhone,
   });
 
   if (!conv) return;
 
-  if (phone && !isGroup && !fromMe) {
-    upsertContact(phone, pushName);
+  if (peerPhone && !isGroup && !fromMe) {
+    upsertContact(peerPhone, pushName);
   }
 
   const timestamp = msg.messageTimestamp
@@ -360,16 +464,17 @@ async function processInboundMessage(sock, sessionId, msg) {
     mediaPath: media?.path || null,
     mediaMime: media?.mimetype || null,
     author: fromMe ? 'me' : (pushName || senderPhone || null),
+    historical,
     createdAt: timestamp,
   });
 
-  if (!message) return;
+  if (!message || historical) return;
 
   if (!fromMe) {
     emitOutbound('message.received', {
       sessionId,
       chatId,
-      phone,
+      phone: peerPhone,
       name: pushName,
       waId: msg.key.id,
       type,
@@ -381,7 +486,7 @@ async function processInboundMessage(sock, sessionId, msg) {
     emitOutbound('message.sent', {
       sessionId,
       chatId,
-      phone,
+      phone: peerPhone,
       name: pushName,
       waId: msg.key.id,
       type,
@@ -390,9 +495,8 @@ async function processInboundMessage(sock, sessionId, msg) {
   }
 }
 
-// Extract message text, caption, or media from Baileys message
-async function extractMessageContent(msg) {
-  const m = msg.message || {};
+// Extract message text, caption, or media from normalized Baileys message content
+async function extractMessageContent(m, rawMsg) {
   let type = 'text';
   let body = '';
   let media = null;
@@ -407,7 +511,7 @@ async function extractMessageContent(msg) {
     type = 'image';
     body = m.imageMessage.caption || '';
     try {
-      const buffer = await downloadMediaMessage(msg, 'buffer', {});
+      const buffer = await downloadMediaMessage(rawMsg, 'buffer', {});
       if (buffer) {
         const ext = (m.imageMessage.mimetype || 'image/jpeg').split('/')[1]?.split(';')[0] || 'jpg';
         const filename = `img_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
@@ -421,7 +525,7 @@ async function extractMessageContent(msg) {
     type = 'video';
     body = m.videoMessage.caption || '';
     try {
-      const buffer = await downloadMediaMessage(msg, 'buffer', {});
+      const buffer = await downloadMediaMessage(rawMsg, 'buffer', {});
       if (buffer) {
         const ext = (m.videoMessage.mimetype || 'video/mp4').split('/')[1]?.split(';')[0] || 'mp4';
         const filename = `vid_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
@@ -435,7 +539,7 @@ async function extractMessageContent(msg) {
     type = 'audio';
     body = '';
     try {
-      const buffer = await downloadMediaMessage(msg, 'buffer', {});
+      const buffer = await downloadMediaMessage(rawMsg, 'buffer', {});
       if (buffer) {
         const ext = (m.audioMessage.mimetype || 'audio/ogg').split('/')[1]?.split(';')[0] || 'ogg';
         const filename = `aud_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
@@ -449,7 +553,7 @@ async function extractMessageContent(msg) {
     type = 'document';
     body = m.documentMessage.caption || m.documentMessage.fileName || '';
     try {
-      const buffer = await downloadMediaMessage(msg, 'buffer', {});
+      const buffer = await downloadMediaMessage(rawMsg, 'buffer', {});
       if (buffer) {
         const filename = m.documentMessage.fileName || `doc_${Date.now()}`;
         const savedRelPath = saveBase64(buffer.toString('base64'), m.documentMessage.mimetype || 'application/octet-stream', filename);
@@ -485,12 +589,22 @@ async function getGroupName(sock, chatId) {
 
 // Cleanup and delete session files
 export async function cleanupSession(sessionId) {
+  stoppedSessions.add(sessionId);
   const session = activeSessions.get(sessionId);
-  if (session?.reconnectTimer) clearTimeout(session.reconnectTimer);
+  if (session?.reconnectTimer) {
+    clearTimeout(session.reconnectTimer);
+    session.reconnectTimer = null;
+  }
   if (session?.sock) {
     try {
       session.sock.ev.removeAllListeners();
-      await session.sock.logout().catch(() => {});
+      if (session.sock.ws?.isOpen) {
+        await Promise.race([
+          session.sock.logout().catch(() => {}),
+          new Promise((r) => setTimeout(r, 3000)),
+        ]);
+      }
+      session.sock.end(undefined);
     } catch {}
   }
   activeSessions.delete(sessionId);
@@ -506,9 +620,13 @@ export async function cleanupSession(sessionId) {
 
 // Stop session
 export async function stopSession(sessionId) {
+  stoppedSessions.add(sessionId);
   const session = activeSessions.get(sessionId);
   if (session) {
-    if (session.reconnectTimer) clearTimeout(session.reconnectTimer);
+    if (session.reconnectTimer) {
+      clearTimeout(session.reconnectTimer);
+      session.reconnectTimer = null;
+    }
     session.status = 'stopped';
     if (session.sock) {
       try {
@@ -533,9 +651,8 @@ export async function logoutSession(sessionId) {
   return { id: sessionId, sessionId, status: 'logged_out' };
 }
 
-// Delete session
+// Delete session (cleanupSession runs while sock is still attached so WhatsApp receives logout)
 export async function deleteSession(sessionId) {
-  await stopSession(sessionId);
   await cleanupSession(sessionId);
   return { id: sessionId, sessionId, status: 'deleted' };
 }
@@ -543,20 +660,20 @@ export async function deleteSession(sessionId) {
 // Get QR code data with smart wait for instant response
 export async function getQr(sessionId, maxWaitMs = 5000) {
   let session = activeSessions.get(sessionId);
-  if (!session) {
+  if (!session && !stoppedSessions.has(sessionId)) {
     const row = inSessionWs(sessionId, () => get('SELECT * FROM numbers WHERE session_id = ?', sessionId));
     if (row) {
       await startSession(sessionId);
       session = activeSessions.get(sessionId);
     }
   }
-  if (!session) return { qrCode: null, status: 'unknown' };
+  if (!session) return { qrCode: null, status: stoppedSessions.has(sessionId) ? 'stopped' : 'unknown' };
 
   // If QR code is not ready yet and socket is connecting, wait up to maxWaitMs for it to generate
   if (!session.qrCode && (session.status === 'connecting' || session.status === 'qr_pending')) {
     const start = Date.now();
     while (Date.now() - start < maxWaitMs) {
-      if (session.qrCode || session.status === 'ready' || session.status === 'disconnected') break;
+      if (session.qrCode || ['ready', 'disconnected', 'stopped', 'failed', 'logged_out'].includes(session.status)) break;
       await new Promise((r) => setTimeout(r, 100));
     }
   }
@@ -564,13 +681,16 @@ export async function getQr(sessionId, maxWaitMs = 5000) {
   return {
     qrCode: session.qrCode,
     status: session.status || 'unknown',
+    lastError: session.lastError || null,
   };
 }
 
 // Request pairing code using phone number
 export async function pairingCode(sessionId, phoneNumber) {
   const session = activeSessions.get(sessionId);
-  if (!session?.sock) throw new Error('Session not found or not connected');
+  if (!session?.sock || session.status !== 'qr_pending' || !session.sock.ws?.isOpen) {
+    throw Object.assign(new Error('Wait until the QR status says "Scan QR" before requesting a pairing code.'), { status: 409 });
+  }
 
   const clean = String(phoneNumber).replace(/[^0-9]/g, '');
   try {
@@ -585,7 +705,9 @@ export async function pairingCode(sessionId, phoneNumber) {
 // Send outbound message via Baileys
 export async function sendMessageBaileys(sessionId, chatId, options = {}) {
   const session = activeSessions.get(sessionId);
-  if (!session?.sock) throw new Error(`Session ${sessionId} is not connected`);
+  if (!session?.sock || session.status !== 'ready') {
+    throw Object.assign(new Error(`Session ${sessionId} is not connected.`), { status: 409 });
+  }
 
   const jid = cleanChatId(chatId);
   let messagePayload = {};
@@ -600,14 +722,20 @@ export async function sendMessageBaileys(sessionId, chatId, options = {}) {
     if (Buffer.isBuffer(data)) {
       contentBuffer = data;
     } else if (typeof data === 'string') {
-      if (data.startsWith('data:') || /^[A-Za-z0-9+/=]+$/.test(data.slice(0, 100))) {
+      if (/^https?:\/\//i.test(data)) {
+        const safeUrl = assertSafeHttpUrl(data, { label: 'Media URL' });
+        contentBuffer = { url: safeUrl };
+      } else {
         const base64Data = data.includes('base64,') ? data.split('base64,')[1] : data;
-        contentBuffer = Buffer.from(base64Data, 'base64');
-      } else if (/^https?:\/\//i.test(data)) {
-        contentBuffer = { url: data };
-      } else if (fs.existsSync(data)) {
-        contentBuffer = fs.readFileSync(data);
+        const cleanB64 = String(base64Data || '').replace(/\s+/g, '');
+        if (!cleanB64 || !/^[A-Za-z0-9+/=]+$/.test(cleanB64)) {
+          throw Object.assign(new Error('Invalid media payload.'), { status: 400 });
+        }
+        contentBuffer = Buffer.from(cleanB64, 'base64');
       }
+    }
+    if (!contentBuffer) {
+      throw Object.assign(new Error('Media payload is required.'), { status: 400 });
     }
 
     if (kind === 'image') {
@@ -668,16 +796,27 @@ export async function typing(sessionId, chatId, state = 'typing') {
   }
 }
 
-// Mark messages as read
+// Mark latest inbound message as read on WhatsApp
 export async function markRead(sessionId, chatId) {
   const session = activeSessions.get(sessionId);
-  if (!session?.sock) return { ok: false };
+  if (!session?.sock || session.status !== 'ready') return { ok: false };
   const jid = cleanChatId(chatId);
   try {
-    await session.sock.readMessages([{ remoteJid: jid, id: '', fromMe: false }]);
+    const lastIn = inSessionWs(sessionId, () =>
+      get(
+        `SELECT m.wa_id FROM messages m JOIN conversations c ON c.id = m.conversation_id
+          WHERE c.session_id = ? AND c.chat_id IN (?, ?) AND m.direction = 'in' AND m.wa_id IS NOT NULL
+          ORDER BY m.id DESC LIMIT 1`,
+        sessionId,
+        chatId,
+        jid,
+      ),
+    );
+    if (!lastIn?.wa_id) return { ok: true };
+    await session.sock.readMessages([{ remoteJid: jid, id: lastIn.wa_id, fromMe: false }]);
     return { ok: true };
   } catch {
-    return { ok: true };
+    return { ok: false };
   }
 }
 
@@ -751,10 +890,10 @@ export async function setProxy(sessionId, proxyUrl) {
 export async function initializeSessions() {
   try {
     forEachWorkspace((ws) => {
-      if (ws.status === 'suspended') return;
       const sessions = all('SELECT session_id, label FROM numbers');
       for (const { session_id, label } of sessions) {
         if (!session_id || session_id === 'meta-cloud') continue;
+        if (sessionWorkspace(session_id) !== ws.id) continue;
         const sDir = getSessionDir(session_id);
         if (fs.existsSync(sDir) && fs.readdirSync(sDir).length > 0) {
           console.log(`[Baileys] Restoring session "${label || session_id}" (${session_id})...`);
@@ -763,7 +902,7 @@ export async function initializeSessions() {
           });
         }
       }
-    });
+    }, { activeOnly: true });
   } catch (error) {
     console.warn('[Baileys] Error in initializeSessions:', error.message);
   }

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { all, run, nowIso, parseJson } from '../db.js';
+import { assertSafeHttpUrl } from './text.js';
 
 // Forwards WaBridge events to the user's own systems (CRM, n8n, Zapier, custom backend).
 // Every delivery is signed: X-WaBridge-Signature: sha256=<hex HMAC of the raw body>.
@@ -20,7 +21,8 @@ async function deliver(hook, event, data, attempt = 1) {
   const body = JSON.stringify({ event, timestamp: nowIso(), data });
   const signature = `sha256=${crypto.createHmac('sha256', hook.secret).update(body).digest('hex')}`;
   try {
-    const res = await fetch(hook.url, {
+    const safeUrl = assertSafeHttpUrl(hook.url, { label: 'Webhook URL' });
+    const res = await fetch(safeUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -41,7 +43,7 @@ async function deliver(hook, event, data, attempt = 1) {
       hook.id,
     );
     if (!res.ok && res.status >= 500 && attempt < 3) {
-      setTimeout(() => deliver(hook, event, data, attempt + 1), attempt * 5000).unref();
+      setTimeout(() => void deliver(hook, event, data, attempt + 1).catch(() => {}), attempt * 5000).unref();
     }
     return { ok: res.ok, status: res.status };
   } catch (e) {
@@ -52,7 +54,7 @@ async function deliver(hook, event, data, attempt = 1) {
       nowIso(),
       hook.id,
     );
-    if (attempt < 3) setTimeout(() => deliver(hook, event, data, attempt + 1), attempt * 5000).unref();
+    if (attempt < 3) setTimeout(() => void deliver(hook, event, data, attempt + 1).catch(() => {}), attempt * 5000).unref();
     return { ok: false, status: 0, error: String(e?.message || e) };
   }
 }

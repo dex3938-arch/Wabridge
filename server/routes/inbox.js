@@ -17,7 +17,7 @@ import {
 } from '../services/messaging.js';
 import { normalizePhone, toChatId } from '../services/text.js';
 import { chatSharingChanged } from '../services/events.js';
-import { assertConversation, seesAllChats, isOwner } from '../access.js';
+import { assertConversation, seesAllChats, isOwner, isAdminLike } from '../access.js';
 import { currentWorkspaceId } from '../context.js';
 import { sessionWorkspace, workspaceAccounts } from '../platform.js';
 
@@ -59,7 +59,9 @@ r.get('/', (req, res) => {
 
 // Members who only see shared chats cannot open new ones (the owner decides who sees what).
 const requireAllChats = (req) => {
-  if (!seesAllChats(req.user)) throw bad('Only people with access to all chats can start new conversations.', 403, 'FORBIDDEN');
+  if (!isAdminLike(req.user) || !seesAllChats(req.user)) {
+    throw bad('Only people with access to all chats can start new conversations.', 403, 'FORBIDDEN');
+  }
 };
 
 // Start a brand-new chat from the inbox.
@@ -94,12 +96,16 @@ r.get('/:id', (req, res) => {
       WHERE n.conversation_id = ? ORDER BY n.id DESC`,
     conv.id,
   );
-  const contact = conv.phone ? get('SELECT * FROM contacts WHERE phone = ?', conv.phone) : null;
+  const rawContact = conv.phone ? get('SELECT * FROM contacts WHERE phone = ?', conv.phone) : null;
+  const contact =
+    rawContact && !isAdminLike(req.user)
+      ? { id: rawContact.id, phone: rawContact.phone, name: rawContact.name, opted_in: rawContact.opted_in, opted_out: rawContact.opted_out }
+      : rawContact;
   res.json({ conversation: conv, notes, contact, draft: pendingDraft(conv.id) || null });
 });
 
-async function backfill(conv) {
-  if (conv.backfilled || conv.session_id === META_SESSION) return;
+async function backfill(conv, readOnly = false) {
+  if (readOnly || conv.backfilled || conv.session_id === META_SESSION) return;
   run('UPDATE conversations SET backfilled = 1 WHERE id = ?', conv.id);
   if (!config.useExternalEngine) return; // Embedded Baileys writes directly to SQLite.
   let items = [];
@@ -138,7 +144,7 @@ async function backfill(conv) {
 r.get('/:id/messages', async (req, res) => {
   const conv = get('SELECT * FROM conversations WHERE id = ?', req.params.id);
   if (!conv) throw bad('Conversation not found.', 404);
-  await backfill(conv);
+  await backfill(conv, Boolean(req.user?.viewing));
   const before = req.query.before ? Number(req.query.before) : null;
   const rows = before
     ? all('SELECT * FROM messages WHERE conversation_id = ? AND id < ? ORDER BY created_at DESC, id DESC LIMIT 60', conv.id, before)

@@ -106,7 +106,7 @@ export async function metaTemplates() {
 
 export function verifyMetaSignature(rawBody, header) {
   const { appSecret } = metaConfig();
-  if (!appSecret) return true; // signature check is enabled once an App Secret is saved
+  if (!appSecret) return false;
   if (!header) return false;
   const expected = `sha256=${crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex')}`;
   const a = Buffer.from(String(header));

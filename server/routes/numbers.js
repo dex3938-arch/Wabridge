@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { all, get, run, logActivity } from '../db.js';
 import { requireAdmin } from '../auth.js';
+import { requireAllChats } from '../access.js';
 import { engine } from '../services/engine.js';
 import { ensureWebhook, forgetSession, engineState, tick } from '../services/monitor.js';
 import { upsertConversation } from '../services/messaging.js';
@@ -11,6 +12,9 @@ import { assignSession, forgetSessionOwner, sessionWorkspace, workspaceSessionId
 
 const r = Router();
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
+const assertWhatsappSession = (id) => {
+  if (id === META_SESSION) throw bad('Official Cloud API numbers do not support WhatsApp Web session actions.', 400);
+};
 
 // A workspace only ever sees and controls its own numbers.
 r.param('id', (req, res, next, id) => {
@@ -91,8 +95,14 @@ r.post('/', requireAdmin, async (req, res) => {
     .slice(0, 50);
   if (slug.length < 3) throw bad('Name must be at least 3 letters or numbers.');
   // Engine session names are shared by every workspace, so each one carries its workspace number.
-  const session = await engine.createSession(`w${currentWorkspaceId()}-${slug}`, proxyUrl?.trim() || undefined);
-  assignSession(session.id, currentWorkspaceId());
+  const wsId = currentWorkspaceId();
+  const owned = new Set(workspaceSessionIds(wsId));
+  let fullName = `w${wsId}-${slug}`;
+  if (owned.has(`sess-${fullName}`) || sessionWorkspace(`sess-${fullName}`)) {
+    fullName = `w${wsId}-${slug.slice(0, 40)}-${Date.now().toString(36).slice(-4)}`;
+  }
+  const session = await engine.createSession(fullName, proxyUrl?.trim() || undefined);
+  assignSession(session.id, wsId);
   run(
     'INSERT OR REPLACE INTO numbers(session_id, label, daily_limit) VALUES(?, ?, ?)',
     session.id,
@@ -109,6 +119,7 @@ r.post('/', requireAdmin, async (req, res) => {
 r.patch('/:id', requireAdmin, async (req, res) => {
   const { label, color, dailyLimit, proxyUrl } = req.body || {};
   const id = req.params.id;
+  assertWhatsappSession(id);
   if (!get('SELECT 1 FROM numbers WHERE session_id = ?', id)) run('INSERT INTO numbers(session_id) VALUES(?)', id);
   if (label !== undefined) run('UPDATE numbers SET label = ? WHERE session_id = ?', label, id);
   if (color !== undefined) run('UPDATE numbers SET color = ? WHERE session_id = ?', color, id);
@@ -119,6 +130,7 @@ r.patch('/:id', requireAdmin, async (req, res) => {
 
 for (const action of ['start', 'stop', 'logout']) {
   r.post(`/:id/${action}`, requireAdmin, async (req, res) => {
+    assertWhatsappSession(req.params.id);
     const fn = { start: engine.startSession, stop: engine.stopSession, logout: engine.logoutSession }[action];
     const out = await fn(req.params.id);
     if (action === 'start') await ensureWebhook(req.params.id, true).catch(() => {});
@@ -129,6 +141,7 @@ for (const action of ['start', 'stop', 'logout']) {
 }
 
 r.post('/:id/restart', requireAdmin, async (req, res) => {
+  assertWhatsappSession(req.params.id);
   await engine.stopSession(req.params.id).catch(() => {});
   const out = await engine.startSession(req.params.id);
   void tick();
@@ -136,6 +149,7 @@ r.post('/:id/restart', requireAdmin, async (req, res) => {
 });
 
 r.delete('/:id', requireAdmin, async (req, res) => {
+  assertWhatsappSession(req.params.id);
   await engine.deleteSession(req.params.id);
   run('DELETE FROM numbers WHERE session_id = ?', req.params.id);
   forgetSessionOwner(req.params.id);
@@ -146,6 +160,7 @@ r.delete('/:id', requireAdmin, async (req, res) => {
 });
 
 r.get('/:id/qr', requireAdmin, async (req, res) => {
+  assertWhatsappSession(req.params.id);
   try {
     res.json(await engine.getQr(req.params.id));
   } catch (e) {
@@ -155,6 +170,7 @@ r.get('/:id/qr', requireAdmin, async (req, res) => {
 });
 
 r.post('/:id/pairing-code', requireAdmin, async (req, res) => {
+  assertWhatsappSession(req.params.id);
   const phone = normalizePhone(req.body?.phone);
   if (!phone) throw bad('Enter the phone number with country code.');
   res.json(await engine.pairingCode(req.params.id, phone));
@@ -162,6 +178,7 @@ r.post('/:id/pairing-code', requireAdmin, async (req, res) => {
 
 // Pull the most recent chats from WhatsApp into the inbox.
 r.post('/:id/sync-chats', requireAdmin, async (req, res) => {
+  assertWhatsappSession(req.params.id);
   const chats = await engine.chats(req.params.id, Number(req.body?.limit) || 50);
   let imported = 0;
   for (const c of chats || []) {
@@ -183,10 +200,14 @@ r.post('/:id/sync-chats', requireAdmin, async (req, res) => {
   res.json({ imported });
 });
 
-r.get('/:id/groups', requireAdmin, async (req, res) => res.json(await engine.groups(req.params.id)));
+r.get('/:id/groups', requireAdmin, requireAllChats, async (req, res) => {
+  assertWhatsappSession(req.params.id);
+  res.json(await engine.groups(req.params.id));
+});
 
 // Bulk "is this number on WhatsApp?" check (max 50 per call to stay gentle).
 r.post('/:id/check', requireAdmin, async (req, res) => {
+  assertWhatsappSession(req.params.id);
   const phones = (req.body?.phones || []).map((p) => normalizePhone(p)).filter(Boolean).slice(0, 50);
   const results = [];
   for (const p of phones) {

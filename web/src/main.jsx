@@ -100,7 +100,7 @@ function App() {
     setState((s) => ({ ...s, user: null, setupRequired: false }));
     window.location.href = '/';
   };
-  if (state.user && !active && window.location.pathname !== '/signup') {
+  if (state.user && !active && !['/login', '/signup'].includes(window.location.pathname)) {
     return <WorkspaceOnHold user={state.user} onSignOut={signOut} />;
   }
 
@@ -110,15 +110,15 @@ function App() {
         <Routes>
           <Route
             path="/login"
-            element={state.user ? <Navigate to="/" replace /> : <AuthPage mode={state.setupRequired ? 'setup' : 'login'} signupMode={state.signupMode} onDone={setUser} />}
+            element={<AuthPage key="login" mode={state.setupRequired ? 'setup' : 'login'} signupMode={state.signupMode} currentUser={state.user} onDone={setUser} />}
           />
           <Route
             path="/signup"
             element={
-              state.signupMode === 'closed' || state.setupRequired ? (
-                <Navigate to={state.user ? '/' : '/login'} replace />
+              state.setupRequired ? (
+                <Navigate to="/login" replace />
               ) : (
-                <AuthPage mode="signup" signupMode={state.signupMode} currentUser={state.user} onDone={setUser} />
+                <AuthPage key="signup" mode="signup" signupMode={state.signupMode} currentUser={state.user} onDone={setUser} />
               )
             }
           />

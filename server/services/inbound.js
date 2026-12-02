@@ -83,7 +83,9 @@ async function onMessage(sessionId, data, direction) {
       body: message.body,
       isGroup: group,
     });
-    void handleInbound(get('SELECT * FROM conversations WHERE id = ?', conv.id), message);
+    handleInbound(get('SELECT * FROM conversations WHERE id = ?', conv.id), message).catch((e) =>
+      logActivity('automation.error', `Automation failed: ${e.message}`, { level: 'error' }),
+    );
   }
 }
 
@@ -185,7 +187,9 @@ export async function handleMetaEvent(body) {
         if (!message) continue;
         upsertContact(m.from, names[m.from], 'meta');
         emitOutbound('message.received', { sessionId: META_SESSION, chatId, phone: m.from, name: names[m.from], waId: m.id, type: m.type, body: text });
-        void handleInbound(get('SELECT * FROM conversations WHERE id = ?', conv.id), message);
+        handleInbound(get('SELECT * FROM conversations WHERE id = ?', conv.id), message).catch((e) =>
+      logActivity('automation.error', `Automation failed: ${e.message}`, { level: 'error' }),
+    );
       }
       for (const s of v.statuses || []) {
         setMessageStatusByWaId(s.id, s.status === 'failed' ? 'failed' : s.status);

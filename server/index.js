@@ -3,8 +3,8 @@ import path from 'node:path';
 import express from 'express';
 import { config, ROOT } from './config.js';
 import { bootstrap, audit } from './platform.js';
-import { requireUser, requireSuperAdmin } from './auth.js';
-import { requireAdmin } from './access.js';
+import { requireUser, requireSuperAdmin, currentUser } from './auth.js';
+import { requireAdmin, requireAllChats } from './access.js';
 import { sseHandler } from './services/events.js';
 import { serveMedia } from './services/media.js';
 import { startMonitor } from './services/monitor.js';
@@ -28,7 +28,7 @@ const boot = bootstrap();
 const app = express();
 app.disable('x-powered-by');
 app.set('etag', false);
-app.set('trust proxy', process.env.TRUST_PROXY || (process.env.RENDER ? 1 : 'loopback, uniquelocal'));
+app.set('trust proxy', process.env.TRUST_PROXY || (process.env.RENDER ? 2 : 'loopback, uniquelocal'));
 
 // Never allow browsers or CDNs (Cloudflare, Render) to cache authenticated API responses or sessions.
 app.use('/api', (req, res, next) => {
@@ -76,7 +76,7 @@ api.use('/settings', requireAdmin, settings);
 api.use('/engine', engineRoutes);
 api.use('/integrations', integrations);
 api.use('/team', team);
-api.use('/activity', requireAdmin, activity);
+api.use('/activity', requireAdmin, requireAllChats, activity);
 api.use('/explorer', explorer);
 app.use('/api', api);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
@@ -88,6 +88,16 @@ app.use('/media', requireUser, serveMedia);
 const bundle = path.join(ROOT, 'dist_bundle');
 const dist = path.join(ROOT, 'web', 'dist');
 if (fs.existsSync(path.join(bundle, 'app.html'))) {
+  // Signed-in users hitting "/" see the dashboard SPA (e.g. Overview or Super Admin View);
+  // visitors / signed-out users get the marketing landing page. Never cache "/" so state never leaks.
+  app.get('/', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Vary', 'Cookie');
+    if (req.query.site !== '1' && currentUser(req)) {
+      return res.sendFile(path.join(bundle, 'app.html'));
+    }
+    return next();
+  });
   app.use(express.static(bundle, { extensions: ['html'], maxAge: '1h' }));
   app.get('/{*splat}', (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');

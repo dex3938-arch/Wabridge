@@ -72,7 +72,7 @@ export default function SettingsPage() {
   const { user } = useAuth();
   const { isAdmin, isSuperAdmin } = access(user);
   const [tab, setTab] = useState(isAdmin ? 'general' : 'account');
-  const { data, reload } = useLoad(() => api.get('/api/settings'), []);
+  const { data, reload } = useLoad(() => (isAdmin ? api.get('/api/settings') : Promise.resolve(null)), [isAdmin]);
   const [general, setGeneral] = useState(null);
   const [safety, setSafety] = useState(null);
   const [busy, setBusy] = useState(false);

@@ -20,7 +20,15 @@ export function sseHandler(req, res) {
   res.write(`retry: 3000\nevent: hello\ndata: {"ok":true}\n\n`);
   const client = { res, user: req.user, wsId: req.wsId, allSeeing: seesAllChats(req.user), allowed: null, version: -1 };
   clients.add(client);
-  const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+  const ping = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(ping);
+      clients.delete(client);
+    }
+  }, 25000);
+  ping.unref?.();
   // `res` closes when the browser goes away (req 'close' fires as soon as the GET body is read).
   res.on('close', () => {
     clearInterval(ping);
@@ -59,6 +67,13 @@ function refreshClient(client) {
       return false;
     }
     client.user = { ...client.user, role: acc.role, chatScope: acc.chat_scope };
+  } else {
+    const ws = getWorkspace(client.wsId);
+    if (!ws || ws.status !== 'active') {
+      clients.delete(client);
+      client.res.end();
+      return false;
+    }
   }
   client.allSeeing = seesAllChats(client.user);
   client.allowed = client.allSeeing
@@ -77,12 +92,22 @@ function mayReceive(client, event, convId) {
 export function broadcast(event, data) {
   const wsId = currentWorkspaceId();
   const convId = conversationOf(event, data);
+  const isSessionQr = event === 'session' && data && typeof data === 'object' && 'qrCode' in data;
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  let safePayload = null;
   for (const c of clients) {
     if (wsId && c.wsId !== wsId) continue;
     try {
       if (wsId && !mayReceive(c, event, convId)) continue;
-      c.res.write(payload);
+      let out = payload;
+      if (isSessionQr && !isAdminLike(c.user)) {
+        if (!safePayload) {
+          const { qrCode: _drop, ...rest } = data;
+          safePayload = `event: ${event}\ndata: ${JSON.stringify(rest)}\n\n`;
+        }
+        out = safePayload;
+      }
+      c.res.write(out);
     } catch {
       clients.delete(c);
     }

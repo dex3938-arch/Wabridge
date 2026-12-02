@@ -37,24 +37,35 @@ function ConnectModal({ session, onClose }) {
   useEffect(() => {
     if (!session) return;
     let stop = false;
+    let timer = null;
     const poll = async () => {
       try {
         const out = await api.get(`/api/numbers/${session.id}/qr`);
-        if (!stop) setQr(out);
+        if (stop) return;
+        setQr(out);
+        if (['ready', 'stopped', 'failed', 'logged_out'].includes(out?.status)) {
+          clearInterval(timer);
+        }
       } catch {
         /* keep polling */
       }
     };
     poll();
-    const t = setInterval(poll, 3000);
+    timer = setInterval(poll, 3000);
     return () => {
       stop = true;
-      clearInterval(t);
+      clearInterval(timer);
     };
   }, [session]);
 
   useLive('session', (d) => {
-    if (d.sessionId === session?.id && d.status) setQr((q) => ({ ...q, status: d.status }));
+    if (d.sessionId !== session?.id) return;
+    setQr((q) => ({
+      ...q,
+      ...(d.status ? { status: d.status } : {}),
+      ...(d.qrCode ? { qrCode: d.qrCode } : {}),
+      ...(d.status && d.status !== 'qr_pending' && !d.qrCode ? { qrCode: null } : {}),
+    }));
   });
 
   const ready = qr.status === 'ready';
@@ -93,9 +104,15 @@ function ConnectModal({ session, onClose }) {
                 {qr.qrCode ? (
                   <img src={qr.qrCode} alt="WhatsApp QR code" className="size-full rounded-lg" />
                 ) : (
-                  <div className="text-center">
+                  <div className="text-center px-3">
                     <Spinner className="mx-auto" />
-                    <p className="mt-3 text-xs text-slate-500">{qr.status === 'authenticating' || qr.status === 'connecting' ? 'Linking… keep WhatsApp open' : 'Preparing QR code…'}</p>
+                    <p className="mt-3 text-xs text-slate-500">
+                      {qr.lastError
+                        ? qr.lastError
+                        : qr.status === 'authenticating' || qr.status === 'connecting'
+                          ? 'Linking… keep WhatsApp open'
+                          : 'Preparing QR code…'}
+                    </p>
                   </div>
                 )}
               </div>
@@ -251,7 +268,7 @@ function NumberCard({ n, onAction, onQr, onEdit, isAdmin }) {
           {needsQr && <Button size="sm" icon={QrCode} onClick={() => onQr(n)}>Show QR</Button>}
           {['created', 'stopped', 'logged_out', 'disconnected', 'failed'].includes(n.status) && <Button size="sm" variant="soft" icon={Play} onClick={() => onAction(n, 'start')}>Start</Button>}
           {n.status === 'ready' && <Button size="sm" variant="secondary" icon={RefreshCcw} onClick={() => onAction(n, 'sync-chats')}>Sync chats</Button>}
-          {!['created', 'stopped', 'logged_out', 'disconnected'].includes(n.status) && <Button size="sm" variant="ghost" icon={Square} onClick={() => onAction(n, 'stop')}>Stop</Button>}
+          {!['created', 'stopped', 'logged_out', 'disconnected', 'failed'].includes(n.status) && <Button size="sm" variant="ghost" icon={Square} onClick={() => onAction(n, 'stop')}>Stop</Button>}
           <Button size="sm" variant="ghost" icon={RotateCw} onClick={() => onAction(n, 'restart')}>Restart</Button>
           <Button size="sm" variant="ghost" icon={Settings2} onClick={() => onEdit(n)}>Settings</Button>
           {n.status === 'ready' && <Button size="sm" variant="ghost" icon={Unlink} onClick={() => onAction(n, 'logout')}>Unlink</Button>}
@@ -294,7 +311,7 @@ export default function Numbers() {
       else {
         const out = await api.post(`/api/numbers/${n.id}/${action}`);
         if (action === 'sync-chats') toast(`Imported ${out.imported} chats into the inbox`);
-        if (action === 'start' || action === 'restart') setQrFor(n);
+        if ((action === 'start' && !n.phone) || out?.status === 'qr_pending') setQrFor(n);
       }
       if (action !== 'sync-chats') toast('Done');
       reload();

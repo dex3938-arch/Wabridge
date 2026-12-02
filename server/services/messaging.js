@@ -1,3 +1,4 @@
+import { config } from '../config.js';
 import { get, run, all, nowIso, logActivity } from '../db.js';
 import { currentWorkspaceId } from '../context.js';
 import { sessionWorkspace } from '../platform.js';
@@ -5,8 +6,21 @@ import { engine, EngineError } from './engine.js';
 import { broadcast } from './events.js';
 import { emitOutbound } from './outbound.js';
 import { META_SESSION, metaSendText, metaSendMedia } from './meta.js';
-import { phoneFromChatId, isGroupChat, toChatId, preview } from './text.js';
+import { phoneFromChatId, isGroupChat, toChatId, cleanChatId, preview, assertSafeHttpUrl } from './text.js';
 import { saveBase64 } from './media.js';
+
+const ALLOWED_MEDIA_KINDS = new Set(['image', 'video', 'audio', 'document']);
+
+export function sanitizeOutgoingMedia(media) {
+  if (!media) return null;
+  if (typeof media !== 'object') throw Object.assign(new Error('Invalid media payload.'), { status: 400 });
+  const kind = String(media.kind || 'image').toLowerCase();
+  if (!ALLOWED_MEDIA_KINDS.has(kind)) {
+    throw Object.assign(new Error(`Unsupported media type "${media.kind}".`), { status: 400 });
+  }
+  const url = media.url ? assertSafeHttpUrl(media.url, { label: 'Media URL' }) : undefined;
+  return { ...media, kind, ...(url ? { url } : {}) };
+}
 
 // ---------- conversations & contacts ----------
 export function upsertContact(phone, name, source = 'whatsapp') {
@@ -23,6 +37,19 @@ export function upsertContact(phone, name, source = 'whatsapp') {
 export function upsertConversation({ channel = 'whatsapp', sessionId, chatId, name, phone: phoneHint }) {
   const phone = phoneHint || phoneFromChatId(chatId);
   const group = isGroupChat(chatId) ? 1 : 0;
+  let canonicalChatId = chatId;
+  if (channel === 'whatsapp' && !group && chatId) {
+    const alt = chatId.endsWith('@s.whatsapp.net')
+      ? chatId.replace('@s.whatsapp.net', '@c.us')
+      : chatId.endsWith('@c.us')
+        ? chatId.replace('@c.us', '@s.whatsapp.net')
+        : null;
+    const direct = get('SELECT id, chat_id FROM conversations WHERE session_id = ? AND chat_id = ?', sessionId, chatId);
+    if (!direct && alt) {
+      const existingAlt = get('SELECT id, chat_id FROM conversations WHERE session_id = ? AND chat_id = ?', sessionId, alt);
+      if (existingAlt) canonicalChatId = existingAlt.chat_id;
+    }
+  }
   run(
     `INSERT INTO conversations(channel, session_id, chat_id, phone, name, is_group)
      VALUES(?, ?, ?, ?, ?, ?)
@@ -31,12 +58,12 @@ export function upsertConversation({ channel = 'whatsapp', sessionId, chatId, na
        phone = COALESCE(conversations.phone, excluded.phone)`,
     channel,
     sessionId,
-    chatId,
+    canonicalChatId,
     phone,
     name || null,
     group,
   );
-  return get('SELECT * FROM conversations WHERE session_id = ? AND chat_id = ?', sessionId, chatId);
+  return get('SELECT * FROM conversations WHERE session_id = ? AND chat_id = ?', sessionId, canonicalChatId);
 }
 
 // Pending AI drafts waiting for a person (shown as a badge in the inbox list).
@@ -154,13 +181,16 @@ function sentTodayFor(sessionId) {
  */
 export async function sendMessage({ sessionId, chatId, phone, text, media, author = 'agent', quotedMessageId, name, allowOptedOut = false }) {
   if (!sessionId) throw Object.assign(new Error('Choose a WhatsApp number to send from.'), { status: 400 });
-  const target = chatId || toChatId(phone);
+  const cleanMedia = sanitizeOutgoingMedia(media);
+  const defaultChatId = (p) => (config.useExternalEngine || sessionId === META_SESSION ? toChatId(p) : cleanChatId(p));
+  const rawTarget = chatId || defaultChatId(phone);
   const channel = sessionId === META_SESSION ? 'meta' : 'whatsapp';
   // A workspace can only send from its own numbers, whatever session id a request names.
   if (channel === 'whatsapp' && sessionWorkspace(sessionId) !== currentWorkspaceId()) {
     throw Object.assign(new Error('This WhatsApp number does not belong to your workspace.'), { status: 403, code: 'NOT_YOUR_NUMBER' });
   }
-  const conv = upsertConversation({ channel, sessionId, chatId: target, name });
+  const conv = upsertConversation({ channel, sessionId, chatId: rawTarget, name });
+  const target = conv.chat_id;
 
   if (!conv.is_group && conv.phone && !allowOptedOut) {
     const contact = get('SELECT name, phone, opted_out FROM contacts WHERE phone = ?', conv.phone);
@@ -184,11 +214,11 @@ export async function sendMessage({ sessionId, chatId, phone, text, media, autho
 
   const pending = recordMessage(conv, {
     direction: 'out',
-    type: media ? media.kind : 'text',
-    body: media ? media.caption || text || '' : text,
-    mediaName: media?.filename,
-    mediaPath: media?.base64 ? saveBase64(media.base64, media.mimetype, media.filename) : media?.url || null,
-    mediaMime: media?.mimetype || null,
+    type: cleanMedia ? cleanMedia.kind : 'text',
+    body: cleanMedia ? cleanMedia.caption || text || '' : text,
+    mediaName: cleanMedia?.filename,
+    mediaPath: cleanMedia?.base64 ? saveBase64(cleanMedia.base64, cleanMedia.mimetype, cleanMedia.filename) : cleanMedia?.url || null,
+    mediaMime: cleanMedia?.mimetype || null,
     status: 'pending',
     author,
   });
@@ -197,21 +227,21 @@ export async function sendMessage({ sessionId, chatId, phone, text, media, autho
     let result;
     if (channel === 'meta') {
       const to = phoneFromChatId(target);
-      if (media) {
-        if (!media.url) throw Object.assign(new Error('The official API needs a public media URL.'), { status: 400 });
-        result = await metaSendMedia(to, media.kind, media.url, media.caption || text, media.filename);
+      if (cleanMedia) {
+        if (!cleanMedia.url) throw Object.assign(new Error('The official API needs a public media URL.'), { status: 400 });
+        result = await metaSendMedia(to, cleanMedia.kind, cleanMedia.url, cleanMedia.caption || text, cleanMedia.filename);
       } else {
         result = await metaSendText(to, text);
       }
-    } else if (media) {
+    } else if (cleanMedia) {
       const body = { chatId: target };
-      if (media.url) body.url = media.url;
-      if (media.base64) body.base64 = media.base64;
-      if (media.mimetype) body.mimetype = media.mimetype;
-      if (media.filename) body.filename = media.filename;
-      if (media.caption || text) body.caption = media.caption || text;
-      if (media.kind === 'audio' && media.ptt) body.ptt = true;
-      result = await engine.sendMedia(sessionId, media.kind, body);
+      if (cleanMedia.url) body.url = cleanMedia.url;
+      if (cleanMedia.base64) body.base64 = cleanMedia.base64;
+      if (cleanMedia.mimetype) body.mimetype = cleanMedia.mimetype;
+      if (cleanMedia.filename) body.filename = cleanMedia.filename;
+      if (cleanMedia.caption || text) body.caption = cleanMedia.caption || text;
+      if (cleanMedia.kind === 'audio' && cleanMedia.ptt) body.ptt = true;
+      result = await engine.sendMedia(sessionId, cleanMedia.kind, body);
     } else {
       const body = { chatId: target, text };
       if (quotedMessageId) body.quotedMessageId = quotedMessageId;

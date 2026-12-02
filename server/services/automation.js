@@ -4,7 +4,7 @@ import { META_SESSION } from './meta.js';
 import { broadcast } from './events.js';
 import { emitOutbound } from './outbound.js';
 import { sendMessage, conversationView, upsertContact } from './messaging.js';
-import { currentWorkspaceId } from '../context.js';
+import { currentWorkspaceId, withWorkspace } from '../context.js';
 import { generateReply, extractLead, aiConfig } from './ai.js';
 import { createDraft, finishDraft, dropPendingDrafts } from './drafts.js';
 import { personalise, splitList, isBusinessOpen, randomBetween, sleep, exactKeyword, containsKeyword } from './text.js';
@@ -97,28 +97,37 @@ function handOff(conv, why) {
 /** Fill name, requirement, budget and a lead-hot/warm/cold tag on the contact, in the background. */
 function captureLead(conv) {
   if (!aiConfig().leadCapture || !conv.phone || conv.is_group) return;
-  void extractLead(conv.id).then((lead) => {
-    if (!lead) return;
-    const c = get('SELECT * FROM contacts WHERE phone = ?', conv.phone);
-    if (!c) return;
-    const fields = parseJson(c.fields, {});
-    if (lead.requirement) fields.requirement = lead.requirement;
-    if (lead.budget) fields.budget = lead.budget;
-    if (lead.phone) fields.phone_in_chat = lead.phone;
-    if (lead.lead_score) fields.lead_score = lead.lead_score;
-    let tags = parseJson(c.tags, []);
-    if (lead.lead_score) tags = [...tags.filter((t) => !/^lead-(hot|warm|cold)$/.test(t)), `lead-${lead.lead_score}`];
-    run(
-      'UPDATE contacts SET name = COALESCE(name, ?), fields = ?, tags = ? WHERE id = ?',
-      lead.name,
-      JSON.stringify(fields),
-      JSON.stringify(tags),
-      c.id,
-    );
-    if (lead.lead_score && fields.lead_score !== parseJson(c.fields, {}).lead_score) {
-      emitOutbound('lead.updated', { phone: c.phone, name: c.name || lead.name, ...lead });
-    }
-  });
+  const wsId = currentWorkspaceId();
+  void extractLead(conv.id)
+    .then((lead) => {
+      if (!lead) return;
+      const runUpdate = () => {
+        const c = get('SELECT * FROM contacts WHERE phone = ?', conv.phone);
+        if (!c) return;
+        const fields = parseJson(c.fields, {});
+        if (lead.requirement) fields.requirement = lead.requirement;
+        if (lead.budget) fields.budget = lead.budget;
+        if (lead.phone) fields.phone_in_chat = lead.phone;
+        if (lead.lead_score) fields.lead_score = lead.lead_score;
+        let tags = parseJson(c.tags, []);
+        if (lead.lead_score) tags = [...tags.filter((t) => !/^lead-(hot|warm|cold)$/.test(t)), `lead-${lead.lead_score}`];
+        run(
+          'UPDATE contacts SET name = COALESCE(name, ?), fields = ?, tags = ? WHERE id = ?',
+          lead.name,
+          JSON.stringify(fields),
+          JSON.stringify(tags),
+          c.id,
+        );
+        if (lead.lead_score && fields.lead_score !== parseJson(c.fields, {}).lead_score) {
+          emitOutbound('lead.updated', { phone: c.phone, name: c.name || lead.name, ...lead });
+        }
+      };
+      if (wsId) withWorkspace(wsId, runUpdate);
+      else runUpdate();
+    })
+    .catch((e) => {
+      console.warn('[Automation] captureLead failed:', e?.message || e);
+    });
 }
 
 /**

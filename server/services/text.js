@@ -1,3 +1,4 @@
+import net from 'node:net';
 import { getSettings } from '../db.js';
 
 // ---------- phone numbers & chat ids ----------
@@ -145,4 +146,62 @@ export function isBusinessOpen() {
 export function preview(text, n = 120) {
   const s = String(text ?? '').replace(/\s+/g, ' ').trim();
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
+}
+
+function isPrivateIpv4(ip) {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+export function isPrivateIpAddress(rawIp) {
+  const ip = String(rawIp || '').replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
+  if (!ip) return true;
+  if (net.isIPv4(ip)) return isPrivateIpv4(ip);
+  if (net.isIPv6(ip)) {
+    if (ip === '::' || ip === '::1') return true;
+    if (ip.startsWith('fc') || ip.startsWith('fd')) return true;
+    if (/^fe[89ab]/.test(ip)) return true;
+    const mapped = ip.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+    if (mapped) return isPrivateIpv4(mapped[1]);
+    // Hex-encoded mapped IPv4 (e.g. ::ffff:7f00:1)
+    const hexMapped = ip.match(/::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+    if (hexMapped) {
+      const hi = parseInt(hexMapped[1], 16);
+      const lo = parseInt(hexMapped[2], 16);
+      return isPrivateIpv4(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+    }
+    return false;
+  }
+  return true;
+}
+
+export function assertSafeHttpUrl(rawUrl, { label = 'URL' } = {}) {
+  let u;
+  try {
+    u = new URL(String(rawUrl || '').trim());
+  } catch {
+    throw Object.assign(new Error(`Enter a valid ${label} starting with http:// or https://.`), { status: 400 });
+  }
+  if (!['http:', 'https:'].includes(u.protocol)) {
+    throw Object.assign(new Error(`${label} must start with http:// or https://.`), { status: 400 });
+  }
+  const host = u.hostname.replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
+  if (!host || host === 'localhost' || /\.(localhost|local|internal|localdomain)$/i.test(host)) {
+    throw Object.assign(new Error(`${label} cannot target localhost or internal addresses.`), { status: 400 });
+  }
+  // Block single-integer / hex / octal IPv4 obfuscations and raw private IPs.
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host) || /^0[0-7]+(\.|$)/.test(host)) {
+    throw Object.assign(new Error(`${label} cannot use non-standard IP notation.`), { status: 400 });
+  }
+  if (net.isIP(host) && isPrivateIpAddress(host)) {
+    throw Object.assign(new Error(`${label} cannot target private or internal IP addresses.`), { status: 400 });
+  }
+  return u.toString();
 }

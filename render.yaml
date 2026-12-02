@@ -18,3 +18,5 @@ services:
         value: 'true'
       - key: TZ
         value: Asia/Kolkata
+      # TRUST_PROXY defaults to 2 on Render (Cloudflare + Render proxy hops).
+      # Attach a persistent disk mounted at /app/data on paid Render plans so SQLite & WhatsApp auth survive deploys.

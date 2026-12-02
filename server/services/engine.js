@@ -208,11 +208,15 @@ export const engine = {
       ? request('POST', `/api/sessions/${enc(id)}/messages/send-text`, { body })
       : baileys.sendMessageBaileys(id, body.chatId, { text: body.text }),
   sendMedia: (id, kind, body) => {
-    if (ext()) return request('POST', `/api/sessions/${enc(id)}/messages/send-${kind}`, { body, timeoutMs: 120000 });
+    const cleanKind = String(kind || '').toLowerCase();
+    if (!['image', 'video', 'audio', 'document'].includes(cleanKind)) {
+      throw new EngineError(`Unsupported media kind "${kind}".`, 400, null);
+    }
+    if (ext()) return request('POST', `/api/sessions/${enc(id)}/messages/send-${cleanKind}`, { body, timeoutMs: 120000 });
     return baileys.sendMessageBaileys(id, body.chatId, {
       text: body.caption || '',
       media: {
-        kind: body.ptt ? 'voice' : kind,
+        kind: body.ptt ? 'voice' : cleanKind,
         data: body.base64 || body.url,
         mimetype: body.mimetype,
         filename: body.filename,

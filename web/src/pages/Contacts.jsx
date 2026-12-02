@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Users, Upload, Plus, Search, Download, Tag, Trash2, CheckCircle2, Ban, MessageCircle, Pencil, ShieldCheck, FileSpreadsheet } from 'lucide-react';
 import { api } from '../lib/api.js';
-import { useLoad, useToast } from '../lib/app.jsx';
+import { useLoad, useToast, useAuth, access } from '../lib/app.jsx';
 import { Avatar, Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Textarea, Toggle, useConfirm, Spinner, Callout, cx } from '../components/ui.jsx';
 import { parseCsv, phonePretty, timeAgo, num } from '../lib/format.js';
 
@@ -162,6 +162,8 @@ export default function Contacts() {
   const toast = useToast();
   const confirm = useConfirm();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const canOpenChats = access(user).allChats && !user?.viewing;
 
   const query = useMemo(() => new URLSearchParams({ q, tag, status, page }).toString(), [q, tag, status, page]);
   const { data, loading, reload } = useLoad(() => api.get(`/api/contacts?${query}`), [query]);
@@ -296,7 +298,9 @@ export default function Contacts() {
                     <td className="table-cell text-slate-500">{c.last_message_at ? timeAgo(c.last_message_at) : '—'}</td>
                     <td className="table-cell text-right">
                       <div className="flex justify-end gap-1">
-                        <Button size="iconSm" variant="ghost" title="Open chat" onClick={() => openChat(c)}><MessageCircle className="size-4" /></Button>
+                        {canOpenChats && (
+                          <Button size="iconSm" variant="ghost" title="Open chat" onClick={() => openChat(c)}><MessageCircle className="size-4" /></Button>
+                        )}
                         <Button size="iconSm" variant="ghost" title="Edit" onClick={() => setEditing(c)}><Pencil className="size-4" /></Button>
                       </div>
                     </td>

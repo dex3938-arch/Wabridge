@@ -77,11 +77,25 @@ let hideTimer = null;
 
 function openSource() {
   if (source) return;
+  clearTimeout(hideTimer);
   source = new EventSource('/api/events');
   setStatus('connecting');
   source.onopen = () => setStatus('live');
   source.addEventListener('hello', () => setStatus('live'));
-  source.onerror = () => setStatus('reconnecting');
+  source.onerror = () => {
+    if (source?.readyState === EventSource.CLOSED) {
+      closeSource();
+      setStatus('idle');
+      fetch('/api/auth/state', { credentials: 'same-origin', cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((s) => {
+          if (s && !s.user) window.dispatchEvent(new Event('wb:signed-out'));
+        })
+        .catch(() => {});
+      return;
+    }
+    setStatus('reconnecting');
+  };
   for (const name of ['message', 'message.status', 'conversation', 'conversation.deleted', 'draft', 'access', 'session', 'campaign', 'engine']) {
     source.addEventListener(name, (e) => {
       let data = null;
@@ -108,6 +122,7 @@ if (typeof document !== 'undefined') {
     clearTimeout(hideTimer);
     if (document.hidden) {
       hideTimer = setTimeout(() => {
+        if (!wanted) return;
         closeSource();
         setStatus('paused');
       }, 15000);
@@ -120,11 +135,13 @@ if (typeof document !== 'undefined') {
 }
 
 export function connectLive() {
+  clearTimeout(hideTimer);
   wanted = true;
   if (!document.hidden) openSource();
 }
 
 export function disconnectLive() {
+  clearTimeout(hideTimer);
   wanted = false;
   closeSource();
   setStatus('idle');

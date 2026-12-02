@@ -120,10 +120,14 @@ export async function tick() {
 export const workspaceSessions = (ownedIds) => (engineState.sessions || []).filter((s) => ownedIds.includes(s.id));
 
 export function startMonitor() {
-  void tick();
-  setInterval(() => void tick(), 10000).unref();
+  void tick().catch(() => {});
+  setInterval(() => void tick().catch(() => {}), 10000).unref();
   setInterval(() => {
-    forEachWorkspace(() => housekeeping());
-    platformHousekeeping();
+    try {
+      forEachWorkspace(() => housekeeping());
+      platformHousekeeping();
+    } catch (e) {
+      console.warn('[Monitor] Housekeeping error:', e?.message || e);
+    }
   }, 6 * 60 * 60 * 1000).unref();
 }

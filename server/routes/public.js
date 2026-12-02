@@ -5,7 +5,7 @@ import { request } from '../services/engine.js';
 import { engineState } from '../services/monitor.js';
 import { sendMessage, upsertContact } from '../services/messaging.js';
 import { metaReady, META_SESSION, metaSendTemplate } from '../services/meta.js';
-import { normalizePhone, personalise } from '../services/text.js';
+import { normalizePhone, personalise, assertSafeHttpUrl } from '../services/text.js';
 import { currentWorkspaceId } from '../context.js';
 import { workspaceSessionIds } from '../platform.js';
 
@@ -52,7 +52,7 @@ r.post('/messages', async (req, res) => {
   if (!text && !media) throw bad('Send "text" or "media".');
   const sessionId = pickSession(numberId, channel);
   const m = media
-    ? { kind: media.type || 'image', url: media.url, base64: media.base64, mimetype: media.mimetype, filename: media.filename, caption: media.caption || text }
+    ? { kind: media.type || 'image', url: media.url ? assertSafeHttpUrl(media.url, { label: 'media.url' }) : undefined, base64: media.base64, mimetype: media.mimetype, filename: media.filename, caption: media.caption || text }
     : undefined;
   const out = await sendMessage({ sessionId, phone, text, media: m, name, author: 'api' });
   res.status(201).json({
@@ -71,6 +71,7 @@ r.post('/messages/template', async (req, res) => {
   const contact = get('SELECT * FROM contacts WHERE phone = ?', phone) || { phone };
   const vars = { ...contact, fields: { ...parseJson(contact.fields, {}), ...variables } };
   if (templateName && !templateId && req.body.channel === 'meta') {
+    if (contact.opted_out) throw bad(`${contact.name || contact.phone} opted out (sent STOP).`, 409);
     const out = await metaSendTemplate(phone, templateName, language || 'en', (params || []).map((p) => personalise(p, vars)));
     return res.status(201).json({ waId: out.messageId, numberId: META_SESSION });
   }
@@ -116,24 +117,29 @@ r.get('/conversations', (req, res) => {
 // → engine /api/sessions/<own id>/<anything>. Engine-wide endpoints, other workspaces' numbers and
 // webhook settings (which would redirect or stop WaBridge's own events) are refused.
 r.all('/engine/*path', async (req, res) => {
-  const parts = [].concat(req.params.path).flatMap((p) => String(p).split('/'));
-  for (const p of parts) {
+  const rawParts = [].concat(req.params.path).flatMap((p) => String(p).split('/'));
+  const parts = [];
+  for (const p of rawParts) {
+    if (!p || /[\\?#\r\n\0]/.test(p)) throw bad('Invalid engine path.', 400);
     let decoded = p;
     try { decoded = decodeURIComponent(p); } catch { throw bad('Invalid engine path.', 400); }
-    if (p === '.' || p === '..' || decoded === '.' || decoded === '..' || decoded.includes('/')) {
+    if (!decoded || decoded === '.' || decoded === '..' || p === '.' || p === '..' || /[\\/?#\r\n\0]/.test(decoded)) {
       throw bad('Invalid engine path.', 400);
     }
+    parts.push(encodeURIComponent(decoded));
   }
   const sub = parts.join('/');
-  const [first, sessionId, area] = parts;
-  if (first === 'health' && req.method === 'GET') {
+  const [first, sessionId, area] = rawParts.map((x) => decodeURIComponent(x));
+  if (first === 'health' && req.method === 'GET' && parts.length === 1) {
     const out = await request('GET', '/api/health', { raw: true, timeoutMs: 10000 });
     return res.status(out.status).json(out.data);
   }
-  if (first !== 'sessions' || !sessionId || !workspaceSessionIds(currentWorkspaceId()).includes(decodeURIComponent(sessionId))) {
+  if (first !== 'sessions' || !sessionId || !workspaceSessionIds(currentWorkspaceId()).includes(sessionId)) {
     throw bad('Only your own numbers are reachable here: /api/v1/engine/sessions/<numberId>/…', 403);
   }
-  if (area === 'webhooks') throw bad('Webhooks are managed by WaBridge. Use Integrations → Webhooks instead.', 403);
+  if (String(area || '').toLowerCase() === 'webhooks') {
+    throw bad('Webhooks are managed by WaBridge. Use Integrations → Webhooks instead.', 403);
+  }
   const out = await request(req.method, `/api/${sub}`, {
     body: ['GET', 'HEAD', 'DELETE'].includes(req.method) ? undefined : req.body,
     query: req.query,
