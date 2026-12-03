@@ -74,7 +74,7 @@ r.post('/setup', (req, res) => {
   res.json({ user: userFromAccount(acc.id) });
 });
 
-// Self sign-up: a new business gets its own empty workspace.
+// Self sign-up: a new business gets its own empty active workspace immediately (no admin approval needed).
 r.post('/signup', (req, res) => {
   const mode = platformSetting('signupMode');
   if (mode === 'closed') throw bad('Sign-ups are closed. Ask the administrator for an account.', 403, 'SIGNUP_CLOSED');
@@ -83,11 +83,12 @@ r.post('/signup', (req, res) => {
   validate({ name, email, password });
   if (!businessName?.trim()) throw bad('Enter your business name.');
   if (findAccountByEmail(email)) throw bad('An account with this email already exists. Sign in instead.', 409);
-  const ws = createWorkspace(businessName.trim().slice(0, 80), mode === 'open' ? 'active' : 'pending');
+  const ws = createWorkspace(businessName.trim().slice(0, 80), 'active');
   const acc = createAccount({ workspaceId: ws.id, name, email, password, role: 'owner', chatScope: 'all' });
-  audit('workspace.signup', `${ws.name} signed up (${acc.email})${ws.status === 'pending' ? ' and is waiting for approval' : ''}`, {
+  audit('workspace.signup', `${ws.name} signed up (${acc.email})`, {
     accountId: acc.id,
     workspaceId: ws.id,
+    meta: { ip: req.ip },
   });
   issueSession(res, acc);
   res.json({ user: userFromAccount(acc.id) });
@@ -105,10 +106,23 @@ r.post('/login', (req, res) => {
   }
   failures.delete(`e:${email}`);
   issueSession(res, acc);
+  audit('auth.login', `${acc.name} (${acc.email}) signed in`, {
+    accountId: acc.id,
+    workspaceId: acc.workspace_id,
+    meta: { ip: req.ip, role: acc.role },
+  });
   res.json({ user: userFromAccount(acc.id) });
 });
 
 r.post('/logout', (req, res) => {
+  const user = currentUser(req);
+  if (user) {
+    audit('auth.logout', `${user.name} (${user.email}) signed out`, {
+      accountId: user.id,
+      workspaceId: user.workspaceId,
+      meta: { role: user.role },
+    });
+  }
   clearSession(res);
   res.json({ ok: true });
 });

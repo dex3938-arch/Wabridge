@@ -13,7 +13,7 @@ import {
   ScrollText,
   Settings2,
   Server,
-  Clock3,
+  Bot,
   KeyRound,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
@@ -183,29 +183,24 @@ function WorkspacesTab({ data, reload }) {
     if (status === 'suspended' && !(await confirm({ title: `Suspend ${w.name}?`, description: 'Its people are signed out of the workspace, its API keys stop working and its campaigns pause. Data is kept.', danger: true, confirmLabel: 'Suspend' }))) return;
     try {
       await api.patch(`/api/platform/workspaces/${w.id}`, { status });
-      toast(status === 'active' ? (w.status === 'pending' ? `${w.name} approved` : `${w.name} re-activated`) : `${w.name} suspended`);
+      toast(status === 'active' ? `${w.name} re-activated` : `${w.name} suspended`);
       reload();
     } catch (e) {
       toast(e.message, 'error');
     }
   };
-  const pending = data.list.filter((w) => w.status === 'pending');
+  const aiCount = data.list.filter((w) => w.ai?.enabled).length;
   return (
     <div className="space-y-6">
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Stat label="Workspaces" value={data.workspaces.total} sub={`${data.workspaces.active} active · ${data.workspaces.suspended} suspended`} icon={Building2} />
-        <Stat label="Waiting for approval" value={data.workspaces.pending} sub={data.signupMode === 'approval' ? 'New sign-ups need your OK' : `Sign-ups are ${data.signupMode}`} icon={Clock3} tone="amber" />
+        <Stat label="AI enabled" value={aiCount} sub={data.signupMode === 'closed' ? 'Sign-ups closed' : 'Self sign-ups open'} icon={Bot} tone="amber" />
         <Stat label="People" value={data.accounts} sub="Across all workspaces" icon={Users} tone="violet" />
         <Stat label="Messages today" value={data.messagesToday} sub={`${data.engine.ready}/${data.engine.numbers} numbers connected`} icon={MessagesSquare} tone="sky" />
       </div>
       {!data.engine.online && (
         <Callout tone="red" icon={Server} title="The WhatsApp engine is offline">
           {data.engine.error || 'Not reachable.'} Engine address: <span className="font-mono">{data.engine.url}</span>
-        </Callout>
-      )}
-      {pending.length > 0 && (
-        <Callout tone="amber" icon={Clock3} title={`${pending.length} business${pending.length === 1 ? '' : 'es'} waiting for approval`}>
-          {pending.map((w) => w.name).join(', ')}
         </Callout>
       )}
       <Card>
@@ -218,6 +213,7 @@ function WorkspacesTab({ data, reload }) {
                 <th className="px-5 py-3">Workspace</th>
                 <th className="px-3 py-3">Owner</th>
                 <th className="px-3 py-3">Status</th>
+                <th className="px-3 py-3">LLM / AI</th>
                 <th className="px-3 py-3 text-right">Numbers</th>
                 <th className="px-3 py-3 text-right">Chats</th>
                 <th className="px-3 py-3 text-right">Today</th>
@@ -234,16 +230,29 @@ function WorkspacesTab({ data, reload }) {
                     <p className="text-xs text-slate-400">{w.members} {w.members === 1 ? 'person' : 'people'} · {w.contacts} contacts{w.aiDraftsPending ? ` · ${w.aiDraftsPending} AI drafts` : ''}{w.campaignsRunning ? ` · ${w.campaignsRunning} campaign running` : ''}</p>
                   </td>
                   <td className="px-3 py-3">
-                    {w.owner ? (<><p className="truncate">{w.owner.name}</p><p className="truncate text-xs text-slate-400">{w.owner.email}</p></>) : <span className="text-slate-400">—</span>}
+                    {w.owner ? (
+                      <>
+                        <p className="truncate">{w.owner.name}</p>
+                        <p className="truncate text-xs text-slate-400">{w.owner.email}</p>
+                        {w.owner.lastLogin && <p className="truncate text-[11px] text-slate-400">Last login {timeAgo(w.owner.lastLogin)}</p>}
+                      </>
+                    ) : <span className="text-slate-400">—</span>}
                   </td>
                   <td className="px-3 py-3"><Badge tone={STATUS[w.status]?.tone || 'slate'}>{STATUS[w.status]?.label || w.status}</Badge></td>
+                  <td className="px-3 py-3 text-xs">
+                    {w.ai?.enabled ? (
+                      <Badge tone="violet">{w.ai.provider || 'auto'}{w.ai.model ? ` · ${w.ai.model}` : ''}</Badge>
+                    ) : (
+                      <span className="text-slate-400">Disabled</span>
+                    )}
+                  </td>
                   <td className="px-3 py-3 text-right tabular-nums">{w.numbers.ready}/{w.numbers.total}</td>
                   <td className="px-3 py-3 text-right tabular-nums">{w.conversations.total}</td>
                   <td className="px-3 py-3 text-right tabular-nums">{w.messages.inToday + w.messages.outToday}</td>
                   <td className="px-3 py-3 text-xs text-slate-500">{w.lastMessageAt ? timeAgo(w.lastMessageAt) : 'never'}</td>
                   <td className="px-5 py-3">
                     <div className="flex justify-end gap-1.5">
-                      {w.status === 'pending' && <Button size="sm" icon={CheckCircle2} onClick={() => setStatus(w, 'active')}>Approve</Button>}
+                      {w.status === 'pending' && <Button size="sm" icon={CheckCircle2} onClick={() => setStatus(w, 'active')}>Activate</Button>}
                       {w.status === 'active' && !w.isYours && <Button size="sm" variant="secondary" icon={Eye} onClick={() => viewWorkspace(w, toast)}>View</Button>}
                       {w.status === 'suspended' && <Button size="sm" variant="secondary" icon={PlayCircle} onClick={() => setStatus(w, 'active')}>Re-activate</Button>}
                       {w.status !== 'suspended' && !w.isYours && <Button size="iconSm" variant="ghost" title="Suspend" onClick={() => setStatus(w, 'suspended')}><PauseCircle className="size-4 text-rose-500" /></Button>}
@@ -299,7 +308,7 @@ function NumbersTab() {
 }
 
 function SettingsTab({ data, reload }) {
-  const [mode, setMode] = useState(data.signupMode);
+  const [mode, setMode] = useState(data.signupMode === 'closed' ? 'closed' : 'open');
   const [busy, setBusy] = useState(false);
   const toast = useToast();
   const save = async () => {
@@ -320,8 +329,7 @@ function SettingsTab({ data, reload }) {
       <div className="space-y-5 p-5">
         <Field label="New businesses">
           <Select value={mode} onChange={(e) => setMode(e.target.value)}>
-            <option value="approval">Anyone can sign up; I approve each workspace (recommended)</option>
-            <option value="open">Anyone can sign up and start immediately</option>
+            <option value="open">Anyone can sign up and start immediately (recommended)</option>
             <option value="closed">Closed; only I create workspaces</option>
           </Select>
         </Field>
@@ -339,7 +347,7 @@ function AuditTab() {
   if (loading && !data) return <div className="flex justify-center py-12"><Spinner /></div>;
   return (
     <Card>
-      <CardHeader title="Audit log" description="Sign-ups, approvals, suspensions, dashboard views, failed sign-ins and engine events." icon={ScrollText} />
+      <CardHeader title="Audit log" description="Sign-ins, sign-outs, sign-ups, suspensions, dashboard views, failed sign-ins and engine events." icon={ScrollText} />
       <ul className="divide-y divide-slate-100 text-sm dark:divide-ink-700">
         {data.audit.map((a) => (
           <li key={a.id} className="flex flex-wrap gap-x-4 gap-y-1 px-5 py-2.5">
@@ -360,7 +368,7 @@ export default function Platform() {
     <div>
       <PageHeader eyebrow="Super admin" title="Platform" description="Every business on this WaBridge server, their activity, and who may sign up." />
       <Tabs className="mb-6" value={tab} onChange={setTab} tabs={[
-        { value: 'workspaces', label: 'Workspaces', icon: Building2, count: data?.workspaces.pending || null },
+        { value: 'workspaces', label: 'Workspaces', icon: Building2 },
         { value: 'numbers', label: 'WhatsApp numbers', icon: Smartphone, count: data?.engine.unassigned || null },
         { value: 'settings', label: 'Settings', icon: Settings2 },
         { value: 'audit', label: 'Audit log', icon: ScrollText },

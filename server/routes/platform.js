@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { all, get, parseJson } from '../db.js';
+import { all, get, parseJson, getSettings } from '../db.js';
 import { withWorkspace } from '../context.js';
 import { issueSession } from '../auth.js';
 import { config } from '../config.js';
@@ -45,6 +45,7 @@ function workspaceStats(ws) {
          FROM messages`,
     );
     const c = get("SELECT COUNT(*) AS total, SUM(status = 'open') AS open, SUM(unread > 0) AS unread FROM conversations");
+    const ai = getSettings('ai') || {};
     return {
       contacts: get('SELECT COUNT(*) AS n FROM contacts').n,
       conversations: { total: c.total || 0, open: c.open || 0, unread: c.unread || 0 },
@@ -52,6 +53,12 @@ function workspaceStats(ws) {
       lastMessageAt: m.lastMessageAt || null,
       aiDraftsPending: get("SELECT COUNT(*) AS n FROM ai_drafts WHERE status = 'pending'").n,
       campaignsRunning: get("SELECT COUNT(*) AS n FROM campaigns WHERE status = 'running'").n,
+      ai: {
+        enabled: Boolean(ai.enabled),
+        provider: ai.provider || 'auto',
+        model: ai.model || '',
+        mode: ai.mode || 'approve',
+      },
     };
   });
 }
@@ -232,7 +239,7 @@ r.get('/settings', (req, res) => {
 r.put('/settings', (req, res) => {
   const { signupMode } = req.body || {};
   if (signupMode !== undefined) {
-    if (!['approval', 'open', 'closed'].includes(signupMode)) throw bad('Sign-up mode must be approval, open or closed.');
+    if (!['open', 'closed'].includes(signupMode)) throw bad('Sign-up mode must be open or closed.');
     setPlatformSetting('signupMode', signupMode);
     audit('platform.settings', `Sign-ups set to "${signupMode}"`, { accountId: req.user.id });
   }

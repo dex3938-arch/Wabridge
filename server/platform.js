@@ -103,9 +103,9 @@ setPlatformLogger((type, message, opts) => audit(type, message, opts));
 
 // ---------- platform settings ----------
 const SETTING_DEFAULTS = {
-  // approval: anyone can sign up, the super admin approves the workspace before it can be used.
-  // open: new workspaces work immediately. closed: only the super admin can add workspaces.
-  signupMode: 'approval',
+  // open: anyone can sign up and use their workspace immediately.
+  // closed: only the super admin can create workspaces.
+  signupMode: 'open',
 };
 export function platformSetting(key) {
   const row = pget('SELECT value FROM platform_settings WHERE key = ?', key);
@@ -371,6 +371,12 @@ function ensureSuperAdmin() {
 
 export function bootstrap() {
   const migrated = migrateLegacy();
+  // Auto-activate any workspaces left waiting for approval from earlier installs and remove approval gating.
+  const unlocked = prun(
+    "UPDATE workspaces SET status = 'active', approved_at = COALESCE(approved_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE status = 'pending'",
+  ).changes;
+  if (unlocked > 0) audit('platform.upgraded', `Activated ${unlocked} existing workspace(s) automatically (self sign-up enabled)`);
+  if (platformSetting('signupMode') === 'approval') setPlatformSetting('signupMode', 'open');
   const superAdmin = ensureSuperAdmin();
   return { migrated, superAdmin };
 }

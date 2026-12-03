@@ -67,14 +67,14 @@ function WorkspaceOnHold({ user, onSignOut }) {
 }
 
 function App() {
-  const [state, setState] = useState({ loading: true, user: null, setupRequired: false, signupMode: 'approval' });
+  const [state, setState] = useState({ loading: true, user: null, setupRequired: false, signupMode: 'open' });
   const navigate = useNavigate();
 
   useEffect(() => {
     api
       .get('/api/auth/state')
       .then((s) => setState({ loading: false, user: s.user, setupRequired: s.setupRequired, signupMode: s.signupMode }))
-      .catch(() => setState({ loading: false, user: null, setupRequired: false, signupMode: 'approval' }));
+      .catch(() => setState({ loading: false, user: null, setupRequired: false, signupMode: 'open' }));
     const out = () => {
       disconnectLive();
       setState((s) => ({ ...s, user: null }));

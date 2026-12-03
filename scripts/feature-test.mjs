@@ -247,16 +247,14 @@ try {
   await sleep(1500);
   ok('an hour-old message is stored but not answered', Boolean(await convOf(p10)) && sentTo(p10).length === 0);
 
-  console.log('\n— sign-up, approval and isolation between businesses —');
+  console.log('\n— sign-up and isolation between businesses —');
   const tenant = client();
   const signup = await tenant.call('POST', '/api/auth/signup', { name: 'Tina Shop', email: 'tina@example.test', password: 'tina-pass-123', businessName: 'Tina Fashion' });
-  ok('a new business can sign up and waits for approval', signup.status === 200 && signup.data.user?.workspaceStatus === 'pending', JSON.stringify(signup.data));
-  ok('…and cannot use the workspace until approved', (await tenant.call('GET', '/api/overview')).data?.code === 'WORKSPACE_PENDING');
+  ok('a new business can sign up and starts immediately (active, no approval required)', signup.status === 200 && signup.data.user?.workspaceStatus === 'active', JSON.stringify(signup.data));
+  ok('…and can use the workspace at once', (await tenant.call('GET', '/api/overview')).status === 200);
   const wsList = (await call('GET', '/api/platform/overview')).data;
   const tinaWs = wsList.list.find((w) => w.name === 'Tina Fashion');
-  ok('the super admin sees the new workspace in the portal', tinaWs?.status === 'pending' && wsList.workspaces.pending === 1, JSON.stringify(wsList.workspaces));
-  ok('super admin approves it', (await call('PATCH', `/api/platform/workspaces/${tinaWs.id}`, { status: 'active' })).status === 200);
-  ok('the approved business can now work', (await tenant.call('GET', '/api/overview')).status === 200);
+  ok('the super admin sees the new active workspace & its LLM config in the portal', tinaWs?.status === 'active' && Boolean(tinaWs?.ai), JSON.stringify(tinaWs));
   ok('a business cannot open the super admin portal', (await tenant.call('GET', '/api/platform/overview')).status === 403);
   const tinaNum = await tenant.call('POST', '/api/numbers', { name: 'main', label: 'Tina number' });
   const TINA = tinaNum.data?.session?.id;
@@ -402,7 +400,7 @@ try {
   ok('…even with the right password during the block', (await stranger.call('POST', '/api/auth/login', { email: 'arun@example.test', password: 'arun-pass-123' })).status === 429);
   await call('PUT', '/api/platform/settings', { signupMode: 'closed' });
   ok('the super admin can close sign-ups', (await client().call('POST', '/api/auth/signup', { name: 'X', email: 'x@example.test', password: 'xxxxxxxx', businessName: 'X' })).status === 403);
-  await call('PUT', '/api/platform/settings', { signupMode: 'approval' });
+  await call('PUT', '/api/platform/settings', { signupMode: 'open' });
 
   if (KEEP) {
     // Leave one chat with an AI draft waiting and one opted-out chat, for looking at the inbox UI.

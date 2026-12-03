@@ -11,7 +11,7 @@ const FEATURES = [
   { icon: ShieldCheck, title: 'Private by design', text: 'Every business gets its own workspace, and your team sees only the chats you share.' },
 ];
 
-export default function AuthPage({ mode, signupMode = 'approval', currentUser = null, onDone }) {
+export default function AuthPage({ mode, signupMode = 'open', currentUser = null, onDone }) {
   const [form, setForm] = useState({ name: '', email: '', password: '', businessName: '' });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -94,9 +94,7 @@ export default function AuthPage({ mode, signupMode = 'approval', currentUser = 
             {setup
               ? 'You are the first user, so you run this server.'
               : signup
-                ? signupMode === 'approval'
-                  ? 'Your workspace is ready as soon as the administrator approves it.'
-                  : 'Your own private workspace for your business.'
+                ? 'Your own private workspace for your business.'
                 : 'Sign in to your WaBridge workspace.'}
           </p>
           <div className="mt-8 space-y-4">
