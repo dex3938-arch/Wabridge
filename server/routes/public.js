@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { all, get, run, parseJson } from '../db.js';
 import { requireApiKey } from '../auth.js';
-import { request } from '../services/engine.js';
+import { request, engine } from '../services/engine.js';
 import { engineState } from '../services/monitor.js';
 import { sendMessage, upsertContact } from '../services/messaging.js';
 import { metaReady, META_SESSION, metaSendTemplate } from '../services/meta.js';
@@ -15,32 +15,59 @@ r.use(requireApiKey);
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
 // This key's workspace only: its own linked numbers.
-const ownSessions = () => {
+const ownSessions = (sessions = engineState.sessions) => {
   const own = new Set(workspaceSessionIds(currentWorkspaceId()));
-  return (engineState.sessions || []).filter((s) => own.has(s.id));
+  return (sessions || []).filter((s) => own.has(s.id));
 };
 
-function pickSession(numberId, channel) {
+async function liveOwnSessions() {
+  try {
+    const fresh = await engine.listSessions();
+    if (Array.isArray(fresh)) engineState.sessions = fresh;
+    return ownSessions(fresh);
+  } catch {
+    return ownSessions();
+  }
+}
+
+async function pickSession(numberId, channel) {
   if (channel === 'meta') {
     if (!metaReady()) throw bad('The official Meta channel is not configured.', 409);
     return META_SESSION;
   }
-  const sessions = ownSessions();
-  if (numberId) {
-    const s = sessions.find((x) => x.id === numberId || x.name === numberId);
-    if (!s) throw bad('Unknown numberId.', 404);
-    if (s.status !== 'ready' && channel !== 'auto') throw bad(`Number "${s.name}" is ${s.status}.`, 409);
-    if (s.status === 'ready') return s.id;
-  }
-  const ready = sessions.find((x) => x.status === 'ready');
-  if (ready) return ready.id;
+  let sessions = ownSessions();
+  const findTarget = (list) => {
+    if (numberId) {
+      const s = list.find((x) => x.id === numberId || x.name === numberId);
+      if (!s) return { missing: true };
+      if (s.status === 'ready') return { id: s.id };
+      if (channel !== 'auto') return { notReady: s };
+    }
+    const ready = list.find((x) => x.status === 'ready');
+    return ready ? { id: ready.id } : {};
+  };
+
+  let hit = findTarget(sessions);
+  if (hit.id) return hit.id;
+
+  // Engine monitor caches every 10s; refresh live before refusing with 409/404.
+  sessions = await liveOwnSessions();
+  hit = findTarget(sessions);
+  if (hit.id) return hit.id;
+  if (hit.missing) throw bad('Unknown numberId.', 404);
+  if (hit.notReady) throw bad(`Number "${hit.notReady.name}" is ${hit.notReady.status}.`, 409);
+
   if ((channel === 'auto' || !channel) && metaReady()) return META_SESSION;
-  throw bad('No connected WhatsApp number is available.', 409);
+  const statuses = sessions.map((s) => `${s.name}: ${s.status}`).join(', ');
+  throw bad(
+    sessions.length ? `No connected WhatsApp number is available (${statuses}).` : 'No connected WhatsApp number is available.',
+    409,
+  );
 }
 
-r.get('/numbers', (req, res) => {
+r.get('/numbers', async (req, res) => {
   res.json({
-    numbers: ownSessions().map((s) => ({ id: s.id, name: s.name, status: s.status, phone: s.phone })),
+    numbers: (await liveOwnSessions()).map((s) => ({ id: s.id, name: s.name, status: s.status, phone: s.phone })),
     officialChannel: metaReady(),
   });
 });
@@ -50,9 +77,16 @@ r.post('/messages', async (req, res) => {
   const phone = normalizePhone(to);
   if (!phone) throw bad('"to" must be a phone number with country code.');
   if (!text && !media) throw bad('Send "text" or "media".');
-  const sessionId = pickSession(numberId, channel);
+  const sessionId = await pickSession(numberId, channel);
   const m = media
-    ? { kind: media.type || 'image', url: media.url ? assertSafeHttpUrl(media.url, { label: 'media.url' }) : undefined, base64: media.base64, mimetype: media.mimetype, filename: media.filename, caption: media.caption || text }
+    ? {
+        kind: media.type || media.kind || 'image',
+        url: media.url ? assertSafeHttpUrl(media.url, { label: 'media.url' }) : undefined,
+        base64: media.base64,
+        mimetype: media.mimetype,
+        filename: media.filename,
+        caption: media.caption || text,
+      }
     : undefined;
   const out = await sendMessage({ sessionId, phone, text, media: m, name, author: 'api' });
   res.status(201).json({
@@ -79,7 +113,7 @@ r.post('/messages/template', async (req, res) => {
     ? get('SELECT * FROM templates WHERE id = ?', templateId)
     : get('SELECT * FROM templates WHERE name = ? COLLATE NOCASE', templateName || '');
   if (!t) throw bad('Template not found.', 404);
-  const sessionId = pickSession(numberId, 'auto');
+  const sessionId = await pickSession(numberId, 'auto');
   const out = await sendMessage({ sessionId, phone, text: personalise(t.body, vars), author: 'api' });
   res.status(201).json({ id: out.message.id, waId: out.message.wa_id, status: out.message.status, numberId: sessionId });
 });

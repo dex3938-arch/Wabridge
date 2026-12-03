@@ -702,9 +702,61 @@ export async function pairingCode(sessionId, phoneNumber) {
   }
 }
 
+const MIME_BY_EXT = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  pdf: 'application/pdf',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mp3: 'audio/mpeg',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  zip: 'application/zip',
+};
+
+function inferMime(filename = '', url = '') {
+  const ext = (path.extname(filename || '') || path.extname(String(url).split('?')[0] || '')).slice(1).toLowerCase();
+  return MIME_BY_EXT[ext] || null;
+}
+
+async function fetchMediaUrl(rawUrl) {
+  const safeUrl = assertSafeHttpUrl(rawUrl, { label: 'Media URL' });
+  const res = await fetch(safeUrl, { redirect: 'follow', signal: AbortSignal.timeout(20000) });
+  if (res.url) assertSafeHttpUrl(res.url, { label: 'Media URL' });
+  if (!res.ok) {
+    throw Object.assign(new Error(`Could not download media URL (HTTP ${res.status}).`), { status: 400 });
+  }
+  const len = Number(res.headers.get('content-length') || 0);
+  if (len > 25 * 1024 * 1024) {
+    throw Object.assign(new Error('Media file exceeds the 25 MB limit.'), { status: 400 });
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > 25 * 1024 * 1024) {
+    throw Object.assign(new Error('Media file exceeds the 25 MB limit.'), { status: 400 });
+  }
+  const contentType = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() || null;
+  return { buffer: buf, contentType };
+}
+
 // Send outbound message via Baileys
 export async function sendMessageBaileys(sessionId, chatId, options = {}) {
-  const session = activeSessions.get(sessionId);
+  let session = activeSessions.get(sessionId);
+  if (session && (session.status === 'connecting' || startingLocks.has(sessionId))) {
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline && (!session?.sock || session.status === 'connecting')) {
+      await new Promise((r) => setTimeout(r, 200));
+      session = activeSessions.get(sessionId);
+    }
+  }
   if (!session?.sock || session.status !== 'ready') {
     throw Object.assign(new Error(`Session ${sessionId} is not connected.`), { status: 409 });
   }
@@ -712,19 +764,24 @@ export async function sendMessageBaileys(sessionId, chatId, options = {}) {
   const jid = cleanChatId(chatId);
   let messagePayload = {};
 
-  if (options.text) {
+  // Never set `text` when sending media/location/poll: Baileys treats `text` first and drops the attachment.
+  if (options.text && !options.media && !options.location && !options.poll) {
     messagePayload.text = options.text;
   }
 
   if (options.media) {
     const { kind, data, mimetype, filename } = options.media;
+    let resolvedMime = mimetype || inferMime(filename, typeof data === 'string' && /^https?:\/\//i.test(data) ? data : '') || null;
     let contentBuffer = null;
     if (Buffer.isBuffer(data)) {
       contentBuffer = data;
     } else if (typeof data === 'string') {
       if (/^https?:\/\//i.test(data)) {
-        const safeUrl = assertSafeHttpUrl(data, { label: 'Media URL' });
-        contentBuffer = { url: safeUrl };
+        const fetched = await fetchMediaUrl(data);
+        contentBuffer = fetched.buffer;
+        if (!resolvedMime || resolvedMime === 'application/octet-stream') {
+          resolvedMime = fetched.contentType || resolvedMime;
+        }
       } else {
         const base64Data = data.includes('base64,') ? data.split('base64,')[1] : data;
         const cleanB64 = String(base64Data || '').replace(/\s+/g, '');
@@ -740,17 +797,19 @@ export async function sendMessageBaileys(sessionId, chatId, options = {}) {
 
     if (kind === 'image') {
       messagePayload.image = contentBuffer;
+      if (resolvedMime) messagePayload.mimetype = resolvedMime;
       if (options.text) messagePayload.caption = options.text;
     } else if (kind === 'video') {
       messagePayload.video = contentBuffer;
+      if (resolvedMime) messagePayload.mimetype = resolvedMime;
       if (options.text) messagePayload.caption = options.text;
     } else if (kind === 'audio' || kind === 'voice') {
       messagePayload.audio = contentBuffer;
-      messagePayload.mimetype = mimetype || 'audio/mp4';
+      messagePayload.mimetype = resolvedMime || 'audio/mp4';
       if (kind === 'voice') messagePayload.ptt = true;
     } else if (kind === 'document') {
       messagePayload.document = contentBuffer;
-      messagePayload.mimetype = mimetype || 'application/octet-stream';
+      messagePayload.mimetype = resolvedMime || 'application/octet-stream';
       messagePayload.fileName = filename || 'document';
       if (options.text) messagePayload.caption = options.text;
     }
