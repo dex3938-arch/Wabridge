@@ -279,6 +279,14 @@ try {
   ok('super admin opens the business dashboard', (await call('POST', `/api/platform/workspaces/${tinaWs.id}/view`)).data?.viewing?.id === tinaWs.id);
   const viewConv = await convOf('919822200001');
   ok("…sees that business's chats", Boolean(viewConv));
+  ok(
+    '…with chat previews and messages redacted for customer privacy',
+    viewConv?.privacyMode !== false &&
+      !String(viewConv.last_message || '').includes('kurta') &&
+      (await call('GET', `/api/conversations/${viewConv.id}/messages`)).data.messages.every(
+        (m) => m.redacted && !String(m.body || '').includes('kurta'),
+      ),
+  );
   ok('…but cannot send or change anything', (await call('POST', `/api/conversations/${viewConv.id}/messages`, { text: 'hello' })).data?.code === 'READ_ONLY_VIEW');
   ok('every view is written to the audit log', (await call('GET', '/api/platform/audit')).data.audit.some((a) => a.type === 'workspace.viewed'));
   await call('POST', '/api/platform/view/exit');

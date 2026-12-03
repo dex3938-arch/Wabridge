@@ -88,6 +88,33 @@ function mayReceive(client, event, convId) {
   return client.allSeeing || client.allowed.has(convId);
 }
 
+function redactForViewer(event, data) {
+  if (!data || typeof data !== 'object') return data;
+  if (event === 'conversation') {
+    return { ...data, last_message: data.last_message ? '••••••••••••••••' : data.last_message };
+  }
+  if (event === 'message') {
+    return {
+      ...data,
+      message: data.message
+        ? {
+            ...data.message,
+            body: data.message.body ? '••••••••••••••••••••••••' : data.message.body,
+            media_path: null,
+            media_name: data.message.media_name ? '••••••••' : null,
+            media_mime: null,
+            error: null,
+            redacted: true,
+          }
+        : data.message,
+      conversation: data.conversation
+        ? { ...data.conversation, last_message: data.conversation.last_message ? '••••••••••••••••' : data.conversation.last_message }
+        : data.conversation,
+    };
+  }
+  return data;
+}
+
 /** Send to the current workspace's tabs (or to everyone for engine-wide events with no workspace). */
 export function broadcast(event, data) {
   const wsId = currentWorkspaceId();
@@ -95,12 +122,18 @@ export function broadcast(event, data) {
   const isSessionQr = event === 'session' && data && typeof data === 'object' && 'qrCode' in data;
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   let safePayload = null;
+  let viewerPayload = null;
   for (const c of clients) {
     if (wsId && c.wsId !== wsId) continue;
     try {
       if (wsId && !mayReceive(c, event, convId)) continue;
       let out = payload;
-      if (isSessionQr && !isAdminLike(c.user)) {
+      if (c.user?.viewing && (event === 'message' || event === 'conversation')) {
+        if (!viewerPayload) {
+          viewerPayload = `event: ${event}\ndata: ${JSON.stringify(redactForViewer(event, data))}\n\n`;
+        }
+        out = viewerPayload;
+      } else if (isSessionQr && !isAdminLike(c.user)) {
         if (!safePayload) {
           const { qrCode: _drop, ...rest } = data;
           safePayload = `event: ${event}\ndata: ${JSON.stringify(rest)}\n\n`;

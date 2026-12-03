@@ -30,6 +30,8 @@ import {
   Pencil,
   Trash2,
   Lock,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { api, fileToBase64, mediaKindFor } from '../lib/api.js';
 import { useLive, useToast, useAuth, access } from '../lib/app.jsx';
@@ -54,11 +56,13 @@ function Tick({ status }) {
   return <Check className="size-3.5 opacity-80" />;
 }
 
-function MessageBubble({ m, isGroup, onDelete }) {
+function MessageBubble({ m, isGroup, onDelete, blurred = false, lockedBlur = false }) {
   const out = m.direction === 'out';
-  const isImage = m.media_path && (m.type === 'image' || m.type === 'sticker' || String(m.media_mime).startsWith('image/'));
-  const isVideo = m.media_path && (m.type === 'video' || String(m.media_mime).startsWith('video/'));
-  const isAudio = m.media_path && (['audio', 'voice', 'ptt'].includes(m.type) || String(m.media_mime).startsWith('audio/'));
+  const hideContent = blurred || Boolean(m.redacted);
+  const permanentHide = lockedBlur || Boolean(m.redacted);
+  const isImage = !permanentHide && m.media_path && (m.type === 'image' || m.type === 'sticker' || String(m.media_mime).startsWith('image/'));
+  const isVideo = !permanentHide && m.media_path && (m.type === 'video' || String(m.media_mime).startsWith('video/'));
+  const isAudio = !permanentHide && m.media_path && (['audio', 'voice', 'ptt'].includes(m.type) || String(m.media_mime).startsWith('audio/'));
   const isDoc = !isImage && !isVideo && !isAudio && (m.type === 'document' || m.media_name);
   return (
     <div className={cx('group/row flex items-center gap-1.5', out ? 'justify-end' : 'justify-start')}>
@@ -87,27 +91,34 @@ function MessageBubble({ m, isGroup, onDelete }) {
             {AUTHOR_LABEL[m.author]}
           </p>
         )}
-        {isImage && (
-          <a href={m.media_path} target="_blank" rel="noreferrer">
-            <img src={m.media_path} alt="" className="mb-1.5 max-h-80 rounded-xl object-cover" loading="lazy" />
-          </a>
-        )}
-        {isVideo && <video src={m.media_path} controls className="mb-1.5 max-h-80 rounded-xl" />}
-        {isAudio && <audio src={m.media_path} controls className="mb-1.5 w-64 max-w-full" />}
-        {isDoc && (
-          <a
-            href={m.media_path || undefined}
-            target="_blank"
-            rel="noreferrer"
-            className={cx('mb-1.5 flex items-center gap-3 rounded-xl p-2.5', out ? 'bg-white/10' : 'bg-slate-50 dark:bg-ink-700')}
-          >
-            <FileText className="size-5 shrink-0" />
-            <span className="min-w-0 flex-1 truncate text-sm font-semibold">{m.media_name || 'Document'}</span>
-            {m.media_path && <Download className="size-4 opacity-70" />}
-          </a>
-        )}
-        {m.body && <p className="whitespace-pre-wrap break-words">{m.body}</p>}
-        {!m.body && !m.media_path && !isDoc && <p className="italic opacity-70">[{m.type}]</p>}
+        <div
+          className={cx(
+            hideContent && 'select-none transition duration-150',
+            hideContent && (permanentHide ? 'blur-[7px] pointer-events-none' : 'blur-[7px] group-hover/row:blur-none'),
+          )}
+        >
+          {isImage && (
+            <a href={m.media_path} target="_blank" rel="noreferrer">
+              <img src={m.media_path} alt="" className="mb-1.5 max-h-80 rounded-xl object-cover" loading="lazy" />
+            </a>
+          )}
+          {isVideo && <video src={m.media_path} controls className="mb-1.5 max-h-80 rounded-xl" />}
+          {isAudio && <audio src={m.media_path} controls className="mb-1.5 w-64 max-w-full" />}
+          {isDoc && (
+            <a
+              href={m.media_path || undefined}
+              target="_blank"
+              rel="noreferrer"
+              className={cx('mb-1.5 flex items-center gap-3 rounded-xl p-2.5', out ? 'bg-white/10' : 'bg-slate-50 dark:bg-ink-700')}
+            >
+              <FileText className="size-5 shrink-0" />
+              <span className="min-w-0 flex-1 truncate text-sm font-semibold">{m.media_name || 'Document'}</span>
+              {m.media_path && <Download className="size-4 opacity-70" />}
+            </a>
+          )}
+          {m.body && <p className="whitespace-pre-wrap break-words">{m.body}</p>}
+          {!m.body && !m.media_path && !isDoc && <p className="italic opacity-70">[{m.type}]</p>}
+        </div>
         <div className={cx('mt-0.5 flex items-center justify-end gap-1 text-[10.5px]', out ? 'text-white/70' : 'text-slate-400')}>
           {clock(m.created_at)}
           {out && <Tick status={m.status} />}
@@ -127,12 +138,12 @@ function MessageBubble({ m, isGroup, onDelete }) {
   );
 }
 
-function ConversationItem({ c, active, onClick }) {
+function ConversationItem({ c, active, onClick, blurred = false, lockedBlur = false }) {
   return (
     <button
       onClick={onClick}
       className={cx(
-        'flex w-full items-start gap-3 rounded-2xl px-3 py-3 text-left transition',
+        'group/item flex w-full items-start gap-3 rounded-2xl px-3 py-3 text-left transition',
         active ? 'bg-brand-50 ring-1 ring-brand-200 dark:bg-brand-500/10 dark:ring-brand-500/25' : 'hover:bg-slate-50 dark:hover:bg-ink-850',
       )}
     >
@@ -150,7 +161,13 @@ function ConversationItem({ c, active, onClick }) {
           <span className={cx('shrink-0 text-[11px]', c.unread ? 'font-bold text-brand-600 dark:text-brand-400' : 'text-slate-400')}>{chatTime(c.last_at)}</span>
         </div>
         <div className="mt-0.5 flex items-center gap-2">
-          <p className={cx('min-w-0 flex-1 truncate text-[13px]', c.unread ? 'text-slate-800 dark:text-slate-200' : 'text-slate-500')}>
+          <p
+            className={cx(
+              'min-w-0 flex-1 truncate text-[13px] transition duration-150',
+              c.unread ? 'text-slate-800 dark:text-slate-200' : 'text-slate-500',
+              blurred && (lockedBlur ? 'blur-[5px] select-none' : 'blur-[5px] select-none group-hover/item:blur-none'),
+            )}
+          >
             {c.last_direction === 'out' && <span className="text-slate-400">You: </span>}
             {c.last_message || 'No messages yet'}
           </p>
@@ -267,7 +284,7 @@ function SharedWith({ convId }) {
   );
 }
 
-function DetailsPanel({ conv, users, onChange, onClose }) {
+function DetailsPanel({ conv, users, onChange, onClose, blurred = false, lockedBlur = false }) {
   const { user } = useAuth();
   const { isOwner, isAdmin, viewing } = access(user);
   const [data, setData] = useState(null);
@@ -335,12 +352,23 @@ function DetailsPanel({ conv, users, onChange, onClose }) {
         )}
         <div>
           <p className="label flex items-center gap-1.5"><StickyNote className="size-3.5" /> Internal notes</p>
-          <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="Only your team sees notes…" className="min-h-20" />
-          <Button size="sm" variant="soft" className="mt-2" onClick={addNote} disabled={!note.trim()}>Add note</Button>
+        {!viewing && (
+          <>
+            <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="Only your team sees notes…" className="min-h-20" />
+            <Button size="sm" variant="soft" className="mt-2" onClick={addNote} disabled={!note.trim()}>Add note</Button>
+          </>
+        )}
           <ul className="mt-3 space-y-2">
             {data?.notes.map((n) => (
               <li key={n.id} className="rounded-xl bg-amber-50 p-3 text-sm dark:bg-amber-500/10">
-                <p className="whitespace-pre-wrap text-slate-700 dark:text-slate-200">{n.body}</p>
+                <p
+                  className={cx(
+                    'whitespace-pre-wrap text-slate-700 dark:text-slate-200 transition duration-150',
+                    blurred && (lockedBlur ? 'blur-[6px] select-none' : 'blur-[6px] select-none hover:blur-none'),
+                  )}
+                >
+                  {n.body}
+                </p>
                 <p className="mt-1 text-[11px] text-slate-500">{n.author} · {timeAgo(n.created_at)}</p>
               </li>
             ))}
@@ -380,6 +408,23 @@ export default function Inbox() {
   const [showDetails, setShowDetails] = useState(() => window.innerWidth >= 1280);
   const [showNew, setShowNew] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
+  const [privacyBlur, setPrivacyBlur] = useState(() => {
+    try {
+      return localStorage.getItem('wb_privacy_blur') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const lockedBlur = Boolean(viewing);
+  const blurred = lockedBlur || privacyBlur;
+  const togglePrivacyBlur = () => {
+    if (lockedBlur) return;
+    setPrivacyBlur((v) => {
+      const next = !v;
+      try { localStorage.setItem('wb_privacy_blur', next ? '1' : '0'); } catch {}
+      return next;
+    });
+  };
   const scrollRef = useRef(null);
   const fileRef = useRef(null);
   const activeId = id ? Number(id) : null;
@@ -658,9 +703,23 @@ export default function Inbox() {
       {/* Conversation list */}
       <section className={cx('flex w-full flex-col border-r border-slate-200 bg-white md:w-[340px] md:shrink-0 dark:border-ink-800 dark:bg-ink-900', activeId && 'hidden md:flex')}>
         <div className="space-y-3 border-b border-slate-100 p-4 dark:border-ink-800">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h1 className="text-xl font-extrabold tracking-tight">Inbox</h1>
-            {seesAll && !viewing && <Button size="sm" icon={Plus} onClick={() => setShowNew(true)}>New</Button>}
+            <div className="flex items-center gap-1.5">
+              {viewing ? (
+                <Badge tone="amber" className="gap-1"><Lock className="size-3" /> Privacy lock</Badge>
+              ) : (
+                <Button
+                  size="iconSm"
+                  variant={privacyBlur ? 'soft' : 'ghost'}
+                  onClick={togglePrivacyBlur}
+                  title={privacyBlur ? 'Show chat previews & messages' : 'Blur chat previews & messages (WhatsApp Web privacy)'}
+                >
+                  {privacyBlur ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </Button>
+              )}
+              {seesAll && !viewing && <Button size="sm" icon={Plus} onClick={() => setShowNew(true)}>New</Button>}
+            </div>
           </div>
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
@@ -690,7 +749,16 @@ export default function Inbox() {
           ) : list.length === 0 ? (
             <EmptyState icon={MessageSquareDashed} title="No conversations" description={!seesAll ? 'You only see chats the owner shares with you. None are shared yet.' : filter === 'open' ? 'New WhatsApp messages land here instantly. Tip: use “Sync chats” on a connected number to import recent chats.' : 'Nothing in this view.'} />
           ) : (
-            list.map((c) => <ConversationItem key={c.id} c={c} active={c.id === activeId} onClick={() => navigate(`/inbox/${c.id}`)} />)
+            list.map((c) => (
+              <ConversationItem
+                key={c.id}
+                c={c}
+                active={c.id === activeId}
+                blurred={blurred}
+                lockedBlur={lockedBlur}
+                onClick={() => navigate(`/inbox/${c.id}`)}
+              />
+            ))
           )}
         </div>
       </section>
@@ -715,10 +783,12 @@ export default function Inbox() {
                 </p>
               </div>
               {conv?.bot_paused ? <Badge tone="amber" className="hidden sm:inline-flex"><BotOff className="size-3" /> Bot paused</Badge> : null}
-              {conv?.status === 'closed' ? (
-                <Button size="sm" variant="secondary" icon={RotateCcw} onClick={() => update({ status: 'open' })}>Reopen</Button>
-              ) : (
-                <Button size="sm" variant="secondary" icon={CheckCircle2} onClick={() => update({ status: 'closed' })}>Close</Button>
+              {!viewing && (
+                conv?.status === 'closed' ? (
+                  <Button size="sm" variant="secondary" icon={RotateCcw} onClick={() => update({ status: 'open' })}>Reopen</Button>
+                ) : (
+                  <Button size="sm" variant="secondary" icon={CheckCircle2} onClick={() => update({ status: 'closed' })}>Close</Button>
+                )
               )}
               {seesAll && !viewing && (
                 <>
@@ -734,6 +804,12 @@ export default function Inbox() {
             </header>
 
             <div ref={scrollRef} className="chat-wallpaper flex-1 space-y-1.5 overflow-y-auto px-3 py-5 sm:px-8">
+              {viewing && (
+                <div className="sticky top-0 z-10 mx-auto mb-3 flex w-fit items-center gap-2 rounded-full border border-amber-200/80 bg-amber-50/95 px-3.5 py-1.5 text-xs font-semibold text-amber-900 shadow-sm backdrop-blur dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200">
+                  <Lock className="size-3.5 shrink-0" />
+                  <span>Super Admin Privacy Mode — messages are blurred to protect customer privacy</span>
+                </div>
+              )}
               {loadingMsgs ? (
                 <div className="flex justify-center py-16"><Spinner /></div>
               ) : messages.length === 0 ? (
@@ -745,7 +821,7 @@ export default function Inbox() {
                       <span className="rounded-full bg-white/90 px-3 py-1 text-[11px] font-semibold text-slate-500 shadow-sm ring-1 ring-slate-200/60 dark:bg-ink-800 dark:text-slate-300 dark:ring-ink-700">{m.divider}</span>
                     </div>
                   ) : (
-                    <MessageBubble key={m.id} m={m} isGroup={Boolean(conv?.is_group)} onDelete={seesAll && !viewing ? deleteMessage : null} />
+                    <MessageBubble key={m.id} m={m} isGroup={Boolean(conv?.is_group)} blurred={blurred} lockedBlur={lockedBlur} onDelete={seesAll && !viewing ? deleteMessage : null} />
                   ),
                 )
               )}
@@ -768,13 +844,15 @@ export default function Inbox() {
                     <Badge tone={draft.confidence === 'high' ? 'green' : draft.confidence === 'medium' ? 'blue' : 'amber'}>{draft.confidence} confidence</Badge>
                     {draft.needs_human ? <Badge tone="amber">Wants a person</Badge> : null}
                   </div>
-                  <p className="text-sm whitespace-pre-wrap text-slate-800 dark:text-slate-100">{draft.body}</p>
+                  <p className={cx('text-sm whitespace-pre-wrap text-slate-800 dark:text-slate-100', blurred && 'blur-[6px] select-none')}>{draft.body}</p>
                   {draft.error && <p className="mt-1.5 text-xs font-medium text-rose-600 dark:text-rose-300">Last attempt failed: {draft.error}</p>}
-                  <div className="mt-2.5 flex flex-wrap gap-2">
-                    <Button size="sm" icon={Send} onClick={() => sendDraft()} loading={draftBusy === 'send'} disabled={!canSend || Boolean(draftBusy)}>Send</Button>
-                    <Button size="sm" variant="secondary" icon={Pencil} onClick={editDraft} disabled={Boolean(draftBusy)}>Edit</Button>
-                    <Button size="sm" variant="ghost" icon={Trash2} onClick={discardDraft} loading={draftBusy === 'discard'} disabled={Boolean(draftBusy)}>Discard</Button>
-                  </div>
+                  {!viewing && (
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      <Button size="sm" icon={Send} onClick={() => sendDraft()} loading={draftBusy === 'send'} disabled={!canSend || Boolean(draftBusy)}>Send</Button>
+                      <Button size="sm" variant="secondary" icon={Pencil} onClick={editDraft} disabled={Boolean(draftBusy)}>Edit</Button>
+                      <Button size="sm" variant="ghost" icon={Trash2} onClick={discardDraft} loading={draftBusy === 'discard'} disabled={Boolean(draftBusy)}>Discard</Button>
+                    </div>
+                  )}
                 </div>
               )}
               {editingDraft && draft?.id === editingDraft && (
@@ -803,37 +881,44 @@ export default function Inbox() {
                   <button onClick={() => setAttachment(null)} className="text-slate-400 hover:text-slate-700"><X className="size-4" /></button>
                 </div>
               )}
-              <div className="flex items-end gap-2">
-                <input ref={fileRef} type="file" className="hidden" onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file && file.size > 16 * 1024 * 1024) toast('Files up to 16 MB only.', 'error');
-                  else if (file) setAttachment(file);
-                  e.target.value = '';
-                }} />
-                <div className="flex gap-0.5 pb-1">
-                  <Button variant="ghost" size="iconSm" onClick={() => fileRef.current?.click()} title="Attach file"><Paperclip className="size-4.5" /></Button>
-                  <Button variant="ghost" size="iconSm" onClick={() => setShowTemplates((v) => !v)} title="Templates"><FileText className="size-4.5" /></Button>
-                  <Button variant="ghost" size="iconSm" onClick={aiDraft} loading={drafting} title="Draft reply with AI"><Sparkles className="size-4.5 text-violet-500" /></Button>
+              {viewing ? (
+                <div className="flex items-center justify-center gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-500 dark:bg-ink-850 dark:text-slate-400">
+                  <Lock className="size-3.5 shrink-0" />
+                  <span>Read-only Super Admin preview — chat messages are blurred and replies are disabled.</span>
                 </div>
-                <textarea
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !slashMatches.length) {
-                      e.preventDefault();
-                      send();
-                    }
-                    if (e.key === 'Escape') setShowTemplates(false);
-                  }}
-                  rows={Math.min(6, Math.max(1, text.split('\n').length))}
-                  placeholder={canSend ? 'Type a message…  ( / for templates, Shift+Enter for new line )' : optedOut ? 'Contact opted out' : 'Number not connected'}
-                  disabled={!canSend}
-                  className="input max-h-40 min-h-11 flex-1 resize-none py-2.5"
-                />
-                <Button size="icon" onClick={send} loading={sending} disabled={!canSend || (!text.trim() && !attachment)} className="mb-0.5 size-11" title="Send (Enter)">
-                  {!sending && <Send className="size-4.5" />}
-                </Button>
-              </div>
+              ) : (
+                <div className="flex items-end gap-2">
+                  <input ref={fileRef} type="file" className="hidden" onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file && file.size > 16 * 1024 * 1024) toast('Files up to 16 MB only.', 'error');
+                    else if (file) setAttachment(file);
+                    e.target.value = '';
+                  }} />
+                  <div className="flex gap-0.5 pb-1">
+                    <Button variant="ghost" size="iconSm" onClick={() => fileRef.current?.click()} title="Attach file"><Paperclip className="size-4.5" /></Button>
+                    <Button variant="ghost" size="iconSm" onClick={() => setShowTemplates((v) => !v)} title="Templates"><FileText className="size-4.5" /></Button>
+                    <Button variant="ghost" size="iconSm" onClick={aiDraft} loading={drafting} title="Draft reply with AI"><Sparkles className="size-4.5 text-violet-500" /></Button>
+                  </div>
+                  <textarea
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey && !slashMatches.length) {
+                        e.preventDefault();
+                        send();
+                      }
+                      if (e.key === 'Escape') setShowTemplates(false);
+                    }}
+                    rows={Math.min(6, Math.max(1, text.split('\n').length))}
+                    placeholder={canSend ? 'Type a message…  ( / for templates, Shift+Enter for new line )' : optedOut ? 'Contact opted out' : 'Number not connected'}
+                    disabled={!canSend}
+                    className="input max-h-40 min-h-11 flex-1 resize-none py-2.5"
+                  />
+                  <Button size="icon" onClick={send} loading={sending} disabled={!canSend || (!text.trim() && !attachment)} className="mb-0.5 size-11" title="Send (Enter)">
+                    {!sending && <Send className="size-4.5" />}
+                  </Button>
+                </div>
+              )}
             </footer>
           </>
         )}
@@ -842,7 +927,7 @@ export default function Inbox() {
       {activeId && conv && showDetails && (
         <div className="fixed inset-0 z-30 flex justify-end bg-slate-950/40 xl:static xl:z-auto xl:bg-transparent" onClick={(e) => e.target === e.currentTarget && setShowDetails(false)}>
           <div className="h-full w-[min(360px,90vw)] xl:w-80">
-            <DetailsPanel conv={conv} users={users} onChange={update} onClose={() => setShowDetails(false)} />
+            <DetailsPanel conv={conv} users={users} onChange={update} onClose={() => setShowDetails(false)} blurred={blurred} lockedBlur={lockedBlur} />
           </div>
         </div>
       )}

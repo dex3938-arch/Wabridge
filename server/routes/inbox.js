@@ -41,8 +41,22 @@ const toIso = (t) => {
   return new Date(n > 1e12 ? n : n * 1000).toISOString();
 };
 
+const MASK_PREVIEW = '••••••••••••••••';
+const MASK_BODY = '••••••••••••••••••••••••';
+const redactConv = (c) => (c ? { ...c, last_message: c.last_message ? MASK_PREVIEW : c.last_message } : c);
+const redactMsg = (m) => ({
+  ...m,
+  body: m.body ? MASK_BODY : m.body,
+  media_path: null,
+  media_name: m.media_name ? '••••••••' : null,
+  media_mime: null,
+  error: null,
+  redacted: true,
+});
+
 r.get('/', (req, res) => {
   const { status = 'open', assigned, sessionId, q, before, drafts } = req.query;
+  const viewing = Boolean(req.user?.viewing);
   const onlyFor = seesAllChats(req.user) ? null : req.user.id;
   const rows = listConversations({ status, assigned, sessionId, q, before, drafts: drafts === '1', userId: req.user.id, onlyFor });
   const scope = onlyFor == null ? '' : 'WHERE id IN (SELECT conversation_id FROM conversation_access WHERE user_id = ?)';
@@ -54,7 +68,7 @@ r.get('/', (req, res) => {
        FROM conversations ${scope}`,
     ...(onlyFor == null ? [req.user.id] : [req.user.id, onlyFor]),
   );
-  res.json({ conversations: rows, counts, restricted: onlyFor != null });
+  res.json({ conversations: viewing ? rows.map(redactConv) : rows, counts, restricted: onlyFor != null, privacyMode: viewing });
 });
 
 // Members who only see shared chats cannot open new ones (the owner decides who sees what).
@@ -89,19 +103,23 @@ r.post('/new', (req, res) => {
 });
 
 r.get('/:id', (req, res) => {
+  const viewing = Boolean(req.user?.viewing);
   const conv = conversationView(req.params.id);
   if (!conv) throw bad('Conversation not found.', 404);
-  const notes = all(
+  const rawNotes = all(
     `SELECT n.*, u.name AS author FROM notes n LEFT JOIN users u ON u.id = n.user_id
       WHERE n.conversation_id = ? ORDER BY n.id DESC`,
     conv.id,
   );
   const rawContact = conv.phone ? get('SELECT * FROM contacts WHERE phone = ?', conv.phone) : null;
   const contact =
-    rawContact && !isAdminLike(req.user)
-      ? { id: rawContact.id, phone: rawContact.phone, name: rawContact.name, opted_in: rawContact.opted_in, opted_out: rawContact.opted_out }
+    rawContact && (viewing || !isAdminLike(req.user))
+      ? { id: rawContact.id, phone: rawContact.phone, name: rawContact.name, tags: rawContact.tags, opted_in: rawContact.opted_in, opted_out: rawContact.opted_out }
       : rawContact;
-  res.json({ conversation: conv, notes, contact, draft: pendingDraft(conv.id) || null });
+  const rawDraft = pendingDraft(conv.id) || null;
+  const notes = viewing ? rawNotes.map((n) => ({ ...n, body: n.body ? MASK_PREVIEW : n.body })) : rawNotes;
+  const draft = viewing && rawDraft ? { ...rawDraft, body: rawDraft.body ? MASK_BODY : rawDraft.body } : rawDraft;
+  res.json({ conversation: viewing ? redactConv(conv) : conv, notes, contact, draft, privacyMode: viewing });
 });
 
 async function backfill(conv, readOnly = false) {
@@ -142,14 +160,16 @@ async function backfill(conv, readOnly = false) {
 }
 
 r.get('/:id/messages', async (req, res) => {
+  const viewing = Boolean(req.user?.viewing);
   const conv = get('SELECT * FROM conversations WHERE id = ?', req.params.id);
   if (!conv) throw bad('Conversation not found.', 404);
-  await backfill(conv, Boolean(req.user?.viewing));
+  await backfill(conv, viewing);
   const before = req.query.before ? Number(req.query.before) : null;
   const rows = before
     ? all('SELECT * FROM messages WHERE conversation_id = ? AND id < ? ORDER BY created_at DESC, id DESC LIMIT 60', conv.id, before)
     : all('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at DESC, id DESC LIMIT 60', conv.id);
-  res.json({ messages: rows.reverse(), hasMore: rows.length === 60 });
+  const ordered = rows.reverse();
+  res.json({ messages: viewing ? ordered.map(redactMsg) : ordered, hasMore: rows.length === 60, privacyMode: viewing });
 });
 
 r.post('/:id/messages', async (req, res) => {

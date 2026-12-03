@@ -114,8 +114,8 @@ r.get('/', (req, res) => {
     campaigns: { running: campaigns.running || 0, scheduled: campaigns.scheduled || 0, completed: campaigns.completed || 0 },
     medianResponseSeconds: medianResponse,
     series,
-    topRules: restricted ? [] : all('SELECT id, name, hits FROM automations WHERE hits > 0 ORDER BY hits DESC LIMIT 5'),
-    activity: restricted ? [] : all('SELECT * FROM activity ORDER BY id DESC LIMIT 12'),
+    topRules: restricted || req.user?.viewing ? [] : all('SELECT id, name, hits FROM automations WHERE hits > 0 ORDER BY hits DESC LIMIT 5'),
+    activity: restricted || req.user?.viewing ? [] : all('SELECT * FROM activity ORDER BY id DESC LIMIT 12'),
   });
 });
 
