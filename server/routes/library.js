@@ -12,6 +12,13 @@ const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 templates.get('/', (req, res) => {
   res.json({ templates: all('SELECT * FROM templates ORDER BY category, name') });
 });
+const normalizeShortcut = (s) =>
+  String(s || '')
+    .trim()
+    .replace(/^\/+/, '')
+    .replace(/\s+/g, '-')
+    .toLowerCase() || null;
+
 templates.post('/', (req, res) => {
   const { name, body, category = 'general', shortcut } = req.body || {};
   if (!name?.trim() || !body?.trim()) throw bad('Name and message are required.');
@@ -20,7 +27,7 @@ templates.post('/', (req, res) => {
     name.trim(),
     body,
     category || 'general',
-    shortcut?.trim().replace(/^\//, '') || null,
+    normalizeShortcut(shortcut),
   );
   res.json({ template: get('SELECT * FROM templates WHERE id = ?', Number(info.lastInsertRowid)) });
 });
@@ -31,7 +38,7 @@ templates.put('/:id', (req, res) => {
     name ?? null,
     body ?? null,
     category ?? null,
-    shortcut?.trim().replace(/^\//, '') || null,
+    normalizeShortcut(shortcut),
     nowIso(),
     req.params.id,
   );

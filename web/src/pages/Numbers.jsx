@@ -297,7 +297,16 @@ export default function Numbers() {
 
   useEffect(() => {
     const t = setInterval(reload, 15000);
-    return () => clearInterval(t);
+    const onWake = () => {
+      if (document.visibilityState === 'visible') reload();
+    };
+    window.addEventListener('focus', reload);
+    document.addEventListener('visibilitychange', onWake);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('focus', reload);
+      document.removeEventListener('visibilitychange', onWake);
+    };
   }, [reload]);
 
   const onAction = async (n, action) => {

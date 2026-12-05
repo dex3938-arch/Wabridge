@@ -45,6 +45,25 @@ async function getWaVersion() {
 export const activeSessions = new Map();
 const startingLocks = new Map();
 const stoppedSessions = new Set();
+let watchdogTimer = null;
+
+function ensureWatchdog() {
+  if (watchdogTimer) return;
+  watchdogTimer = setInterval(() => {
+    for (const [id, session] of activeSessions.entries()) {
+      if (stoppedSessions.has(id) || startingLocks.has(id)) continue;
+      const ws = session.sock?.ws;
+      const socketDead = Boolean(ws && (ws.isClosed || ws.isClosing));
+      if (session.status === 'ready' && (!session.sock || socketDead)) {
+        console.warn(`[Baileys:${id}] Detected closed WebSocket while ready — auto-reconnecting`);
+        startSession(id, { force: true }).catch(() => {});
+      } else if (session.status === 'disconnected' && session.hasCreds && !session.reconnectTimer) {
+        startSession(id, { force: true }).catch(() => {});
+      }
+    }
+  }, 45000);
+  watchdogTimer.unref?.();
+}
 
 function inSessionWs(sessionId, fn) {
   const wsId = sessionWorkspace(sessionId);
@@ -86,6 +105,7 @@ export async function startSession(sessionId, { force = false } = {}) {
 }
 
 async function _startSessionInner(sessionId, { force = false } = {}) {
+  ensureWatchdog();
   stoppedSessions.delete(sessionId);
 
   // If already running or connecting (and not an explicit restart), reuse it
@@ -120,9 +140,12 @@ async function _startSessionInner(sessionId, { force = false } = {}) {
     markOnlineOnConnect: false,
     browser: Browsers.ubuntu('Chrome'),
     connectTimeoutMs: 45000,
-    keepAliveIntervalMs: 25000,
+    defaultQueryTimeoutMs: 60000,
+    retryRequestDelayMs: 2000,
+    keepAliveIntervalMs: 15000,
   });
 
+  const savedPhone = state.creds?.me?.id ? state.creds.me.id.split(':')[0].split('@')[0] : null;
   const sessionObj = {
     id: sessionId,
     sessionId,
@@ -131,8 +154,8 @@ async function _startSessionInner(sessionId, { force = false } = {}) {
     sessionDir,
     status: 'connecting',
     qrCode: null,
-    phone: existing?.phone || null,
-    pushName: existing?.pushName || null,
+    phone: savedPhone || existing?.phone || null,
+    pushName: state.creds?.me?.name || existing?.pushName || null,
     connectedAt: existing?.connectedAt || null,
     lastError: null,
     reconnectAttempts: existing?.reconnectAttempts || 0,
@@ -167,6 +190,9 @@ async function _startSessionInner(sessionId, { force = false } = {}) {
           });
           session.qrCode = qrDataUrl;
           session.status = 'qr_pending';
+          session.hasCreds = false;
+          session.phone = null;
+          session.pushName = null;
           session.lastError = null;
           inSessionWs(sessionId, () => {
             broadcast('session', {

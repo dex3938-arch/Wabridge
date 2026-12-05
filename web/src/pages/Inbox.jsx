@@ -408,6 +408,8 @@ export default function Inbox() {
   const [showDetails, setShowDetails] = useState(() => window.innerWidth >= 1280);
   const [showNew, setShowNew] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
+  const [slashIdx, setSlashIdx] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
   const [privacyBlur, setPrivacyBlur] = useState(() => {
     try {
       return localStorage.getItem('wb_privacy_blur') === '1';
@@ -427,6 +429,7 @@ export default function Inbox() {
   };
   const scrollRef = useRef(null);
   const fileRef = useRef(null);
+  const composerRef = useRef(null);
   const activeId = id ? Number(id) : null;
 
   const f = FILTERS.find((x) => x.value === filter);
@@ -669,15 +672,52 @@ export default function Inbox() {
     }
   };
 
-  const slash = text.startsWith('/') ? text.slice(1).toLowerCase() : null;
-  const slashMatches = useMemo(
-    () => (slash == null ? [] : templates.filter((t) => (t.shortcut || '').toLowerCase().startsWith(slash) || t.name.toLowerCase().includes(slash)).slice(0, 6)),
-    [slash, templates],
-  );
+  const slashMatch = !slashDismissed ? text.match(/(^|\s)\/([^\s\n]*)$/) : null;
+  const slash = slashMatch ? slashMatch[2].toLowerCase() : null;
+  const slashMatches = useMemo(() => {
+    if (slash == null) return [];
+    return templates
+      .map((t) => {
+        const sc = String(t.shortcut || '').trim().toLowerCase();
+        const nm = String(t.name || '').trim().toLowerCase();
+        const score = !slash
+          ? 1
+          : sc === slash
+            ? 4
+            : sc.startsWith(slash)
+              ? 3
+              : nm.startsWith(slash)
+                ? 2
+                : nm.includes(slash)
+                  ? 1
+                  : 0;
+        return { t, score };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 6)
+      .map((x) => x.t);
+  }, [slash, templates]);
   const applyTemplate = (t) => {
-    const name = conv?.name || 'there';
-    setText(t.body.replace(/\{\{\s*(name|first_name)\s*\}\}/g, (m, k) => (k === 'first_name' ? name.split(' ')[0] : name)));
+    const name = (conv?.name || '').trim() || 'there';
+    const first = name.split(/\s+/)[0] || 'there';
+    const vars = {
+      name,
+      first_name: first,
+      phone: conv?.phone || '',
+      business: user?.workspaceName || '',
+    };
+    const filled = String(t.body || '').replace(/\{\{\s*(name|first_name|phone|business)\s*\}\}/gi, (m, k) => vars[k.toLowerCase()] ?? m);
+    if (slashMatch) {
+      const prefix = text.slice(0, slashMatch.index + slashMatch[1].length);
+      setText(prefix + filled);
+    } else {
+      setText(filled);
+    }
     setShowTemplates(false);
+    setSlashDismissed(false);
+    setSlashIdx(0);
+    requestAnimationFrame(() => composerRef.current?.focus());
   };
 
   const grouped = useMemo(() => {
@@ -863,13 +903,30 @@ export default function Inbox() {
               )}
               {(slashMatches.length > 0 || showTemplates) && (
                 <div className="absolute right-3 bottom-full left-3 mb-2 max-h-72 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-[var(--shadow-pop)] sm:left-5 sm:max-w-md dark:border-ink-600 dark:bg-ink-800">
-                  <p className="px-3 pt-1.5 pb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">Templates</p>
-                  {(showTemplates ? templates : slashMatches).map((t) => (
-                    <button key={t.id} onClick={() => applyTemplate(t)} className="block w-full rounded-xl px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-ink-700">
-                      <p className="text-sm font-semibold">{t.name} {t.shortcut && <span className="kbd ml-1">/{t.shortcut}</span>}</p>
-                      <p className="truncate text-xs text-slate-500">{t.body}</p>
-                    </button>
-                  ))}
+                  <div className="flex items-center justify-between px-3 pt-1.5 pb-1">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Templates</p>
+                    {!showTemplates && slashMatches.length > 0 && (
+                      <span className="text-[10px] text-slate-400">Enter / Tab to insert · Esc to close</span>
+                    )}
+                  </div>
+                  {(showTemplates ? templates : slashMatches).map((t, idx) => {
+                    const activeItem = !showTemplates && idx === Math.min(slashIdx, Math.max(0, slashMatches.length - 1));
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => applyTemplate(t)}
+                        className={cx(
+                          'block w-full rounded-xl px-3 py-2 text-left transition',
+                          activeItem ? 'bg-brand-50 ring-1 ring-brand-200 dark:bg-brand-500/15 dark:ring-brand-500/30' : 'hover:bg-slate-50 dark:hover:bg-ink-700',
+                        )}
+                      >
+                        <p className="text-sm font-semibold">{t.name} {t.shortcut && <span className="kbd ml-1">/{t.shortcut}</span>}</p>
+                        <p className="truncate text-xs text-slate-500">{t.body}</p>
+                      </button>
+                    );
+                  })}
                   {showTemplates && templates.length === 0 && <p className="px-3 py-3 text-sm text-slate-500">No templates yet. <Link to="/templates" className="text-brand-600 underline">Create one</Link>.</p>}
                 </div>
               )}
@@ -900,14 +957,40 @@ export default function Inbox() {
                     <Button variant="ghost" size="iconSm" onClick={aiDraft} loading={drafting} title="Draft reply with AI"><Sparkles className="size-4.5 text-violet-500" /></Button>
                   </div>
                   <textarea
+                    ref={composerRef}
                     value={text}
-                    onChange={(e) => setText(e.target.value)}
+                    onChange={(e) => {
+                      setText(e.target.value);
+                      setSlashDismissed(false);
+                      setSlashIdx(0);
+                    }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey && !slashMatches.length) {
+                      const activeSlash = !showTemplates && slashMatches.length > 0;
+                      if (activeSlash && e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setSlashIdx((i) => (i + 1) % slashMatches.length);
+                        return;
+                      }
+                      if (activeSlash && e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length);
+                        return;
+                      }
+                      if (activeSlash && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey))) {
+                        e.preventDefault();
+                        const pick = slashMatches[Math.min(slashIdx, slashMatches.length - 1)] || slashMatches[0];
+                        if (pick) applyTemplate(pick);
+                        return;
+                      }
+                      if (e.key === 'Enter' && !e.shiftKey && !activeSlash) {
                         e.preventDefault();
                         send();
+                        return;
                       }
-                      if (e.key === 'Escape') setShowTemplates(false);
+                      if (e.key === 'Escape') {
+                        setShowTemplates(false);
+                        setSlashDismissed(true);
+                      }
                     }}
                     rows={Math.min(6, Math.max(1, text.split('\n').length))}
                     placeholder={canSend ? 'Type a message…  ( / for templates, Shift+Enter for new line )' : optedOut ? 'Contact opted out' : 'Number not connected'}

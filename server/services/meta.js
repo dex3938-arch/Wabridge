@@ -30,14 +30,15 @@ export const metaReady = () => {
 
 export const META_SESSION = 'meta-cloud';
 
-async function graph(method, path, body) {
-  const c = metaConfig();
-  if (!c.accessToken) throw Object.assign(new Error('Meta access token is not configured.'), { status: 400 });
-  const res = await fetch(`https://graph.facebook.com/${c.graphVersion}/${path}`, {
+const graphBase = () => (process.env.META_GRAPH_BASE_URL || 'https://graph.facebook.com').replace(/\/+$/, '');
+
+async function graphRequest({ method = 'GET', path, accessToken, graphVersion = 'v23.0', body, timeoutMs = 30000 }) {
+  if (!accessToken) throw Object.assign(new Error('Meta access token is not configured.'), { status: 400 });
+  const res = await fetch(`${graphBase()}/${graphVersion}/${path}`, {
     method,
-    headers: { Authorization: `Bearer ${c.accessToken}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -45,6 +46,58 @@ async function graph(method, path, body) {
     throw Object.assign(new Error(msg), { status: res.status, body: data });
   }
   return data;
+}
+
+async function graph(method, path, body) {
+  const c = metaConfig();
+  return graphRequest({ method, path, accessToken: c.accessToken, graphVersion: c.graphVersion, body });
+}
+
+export async function verifyMetaCredentials({ phoneNumberId, wabaId, accessToken, graphVersion = 'v23.0' }) {
+  const cleanPhone = String(phoneNumberId || '').trim();
+  const cleanWaba = String(wabaId || '').trim();
+  const cleanToken = String(accessToken || '').trim();
+  const ver = String(graphVersion || 'v23.0').trim() || 'v23.0';
+
+  if (!/^\d{5,30}$/.test(cleanPhone)) {
+    throw Object.assign(new Error('Enter a valid Meta Phone Number ID (digits only).'), { status: 400 });
+  }
+  if (cleanWaba && !/^\d{5,30}$/.test(cleanWaba)) {
+    throw Object.assign(new Error('Enter a valid WhatsApp Business Account ID (digits only).'), { status: 400 });
+  }
+  if (!cleanToken || cleanToken.length < 10 || cleanToken.startsWith('••••')) {
+    throw Object.assign(new Error('Enter a valid Meta permanent access token.'), { status: 400 });
+  }
+  if (!/^v\d+\.\d+$/.test(ver)) {
+    throw Object.assign(new Error('Enter a valid Graph API version (e.g. v23.0).'), { status: 400 });
+  }
+
+  let phone;
+  try {
+    phone = await graphRequest({
+      method: 'GET',
+      path: `${cleanPhone}?fields=display_phone_number,verified_name,quality_rating,code_verification_status`,
+      accessToken: cleanToken,
+      graphVersion: ver,
+      timeoutMs: 15000,
+    });
+  } catch (e) {
+    throw Object.assign(new Error(`Meta rejected these credentials: ${e.message}`), { status: 400 });
+  }
+  if (cleanWaba) {
+    try {
+      await graphRequest({
+        method: 'GET',
+        path: `${cleanWaba}/message_templates?limit=1`,
+        accessToken: cleanToken,
+        graphVersion: ver,
+        timeoutMs: 15000,
+      });
+    } catch (e) {
+      throw Object.assign(new Error(`Meta rejected WABA ID (${cleanWaba}): ${e.message}`), { status: 400 });
+    }
+  }
+  return { phone };
 }
 
 export async function metaSendText(to, text) {

@@ -20,7 +20,7 @@ import { assertSafeHttpUrl } from '../services/text.js';
 import { request, engine } from '../services/engine.js';
 import { engineState, hookUrl, tick } from '../services/monitor.js';
 import { OUTBOUND_EVENTS, testOutbound } from '../services/outbound.js';
-import { metaConfig, metaPhoneInfo, metaTemplates } from '../services/meta.js';
+import { metaConfig, metaPhoneInfo, metaTemplates, verifyMetaCredentials } from '../services/meta.js';
 import { resolveAiSettings } from '../services/ai.js';
 
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
@@ -52,7 +52,7 @@ settings.get('/', (req, res) => {
   res.json(out);
 });
 
-settings.put('/:section', requireAdmin, (req, res) => {
+settings.put('/:section', requireAdmin, async (req, res) => {
   const section = req.params.section;
   if (!DEFAULT_SETTINGS[section]) throw bad('Unknown settings section.', 404);
   const patch = {};
@@ -61,20 +61,29 @@ settings.put('/:section', requireAdmin, (req, res) => {
     // Secrets: an empty or masked value means "keep the saved one"; null clears it.
     if ((SECRET_KEYS[section] || []).includes(k)) {
       if (v === null) patch[k] = '';
-      else if (typeof v === 'string' && v && !v.startsWith('••••')) patch[k] = v.trim();
+      else if (typeof v === 'string' && v.trim() && !v.startsWith('••••')) patch[k] = v.trim();
       continue;
     }
-    patch[k] = v;
+    patch[k] = typeof v === 'string' && section === 'meta' ? v.trim() : v;
   }
   if (section === 'ai' && patch.mode !== undefined && !['auto', 'approve'].includes(patch.mode)) {
     throw bad('AI reply mode must be "auto" or "approve".');
   }
-  if (section === 'meta' && patch.enabled && !patch.verifyToken && !getSettings('meta').verifyToken) {
-    patch.verifyToken = crypto.randomBytes(12).toString('hex');
+  let metaVerification = null;
+  if (section === 'meta') {
+    const current = getSettings('meta');
+    const next = { ...current, ...patch };
+    const hasCredentialAttempt = Boolean(next.enabled || patch.phoneNumberId || patch.accessToken || patch.wabaId);
+    if (hasCredentialAttempt) {
+      metaVerification = await verifyMetaCredentials(next);
+    }
+    if (next.enabled && !patch.verifyToken && !current.verifyToken) {
+      patch.verifyToken = crypto.randomBytes(12).toString('hex');
+    }
   }
   saveSettings(section, patch);
   logActivity('settings.updated', `Settings updated: ${section}`, { userId: req.user.id });
-  res.json({ ok: true });
+  res.json({ ok: true, ...(metaVerification ? { phone: metaVerification.phone } : {}) });
 });
 
 // ---------------- engine status ----------------
@@ -175,6 +184,25 @@ integrations.get('/meta/status', async (req, res) => {
   if (!c.phoneNumberId || !c.accessToken) return res.json({ connected: false, reason: 'Add the Phone Number ID and access token.' });
   try {
     res.json({ connected: true, phone: await metaPhoneInfo() });
+  } catch (e) {
+    res.json({ connected: false, reason: e.message });
+  }
+});
+integrations.post('/meta/test', async (req, res) => {
+  const saved = metaConfig();
+  const body = req.body || {};
+  const token = typeof body.accessToken === 'string' && body.accessToken.trim() && !body.accessToken.startsWith('••••')
+    ? body.accessToken.trim()
+    : saved.accessToken;
+  const candidate = {
+    phoneNumberId: body.phoneNumberId !== undefined ? body.phoneNumberId : saved.phoneNumberId,
+    wabaId: body.wabaId !== undefined ? body.wabaId : saved.wabaId,
+    accessToken: token,
+    graphVersion: body.graphVersion || saved.graphVersion,
+  };
+  try {
+    const out = await verifyMetaCredentials(candidate);
+    res.json({ connected: true, phone: out.phone });
   } catch (e) {
     res.json({ connected: false, reason: e.message });
   }

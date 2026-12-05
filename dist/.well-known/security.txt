@@ -1,4 +1,4 @@
 Contact: mailto:dex3938@gmail.com
-Expires: 2027-12-03T09:04:19.281Z
+Expires: 2027-12-05T10:15:49.963Z
 Preferred-Languages: en, hi
 Canonical: https://wa.smart10x.in/.well-known/security.txt

@@ -182,10 +182,12 @@ function MetaTab() {
   const save = async () => {
     setBusy(true);
     try {
-      await api.put('/api/settings/meta', m);
-      toast('Saved');
+      const out = await api.put('/api/settings/meta', m);
+      setStatus(out?.phone ? { connected: true, phone: out.phone } : null);
+      toast(out?.phone ? 'Meta credentials verified & saved' : 'Saved');
       await reload();
     } catch (e) {
+      setStatus({ connected: false, reason: e.message });
       toast(e.message, 'error');
     } finally {
       setBusy(false);
@@ -193,7 +195,11 @@ function MetaTab() {
   };
   const check = async () => {
     setStatus({ loading: true });
-    setStatus(await api.get('/api/integrations/meta/status'));
+    try {
+      setStatus(await api.post('/api/integrations/meta/test', m));
+    } catch (e) {
+      setStatus({ connected: false, reason: e.message });
+    }
   };
   const loadTemplates = async () => {
     try {
